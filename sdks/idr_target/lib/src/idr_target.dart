@@ -632,6 +632,11 @@ class IdrTarget {
       await _enterpriseOrg.load();
       _publishState();
       _authSession = await idrTimed('auth_restore', _auth.restore);
+      // A sign-in from before profiles: record whose profile this is.
+      final restored = _authSession;
+      if (restored != null && profile != null && profile!.profile.email == null) {
+        await _bindProfileAccount(restored);
+      }
       if (_authSession == null) {
         idrLog('start: stop — no auth session (Presence not started)');
         _setStatus(IdrTargetStatus.signedOut);

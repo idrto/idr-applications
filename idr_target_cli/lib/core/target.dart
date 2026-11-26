@@ -85,24 +85,23 @@ Future<SessionStore> cliStore() => _store ??=
 String get agentBinaryName =>
     Platform.isWindows ? 'target-agent.exe' : 'target-agent';
 
-/// `target-agent` path: `IDR_TARGET_AGENT` → next to this executable → `PATH`
-/// → the repo build (`agents_engine/agent/target/{release,debug}` above the
-/// current directory). The SDK needs a real file path, not a bare name.
+/// `target-agent` path: `IDR_TARGET_AGENT` → next to this executable → the
+/// repo build (`agents_engine/agent/target/{release,debug}` above the
+/// current directory) → `PATH`. The SDK needs a real file path, not a bare name.
 String? resolveAgentBinary() {
   final fromEnv = Platform.environment['IDR_TARGET_AGENT']?.trim();
   if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
-  final dirs = [
-    File(Platform.resolvedExecutable).parent.path,
-    ...(Platform.environment['PATH'] ?? '')
-        .split(Platform.isWindows ? ';' : ':')
-        .where((d) => d.isNotEmpty),
-  ];
+  // The repo build before PATH: an older install on PATH has no profile IPC.
+  final dirs = [File(Platform.resolvedExecutable).parent.path];
   for (var dir = Directory.current; ; dir = dir.parent) {
     for (final profile in const ['release', 'debug']) {
       dirs.add(p.join(dir.path, 'agents_engine', 'agent', 'target', profile));
     }
     if (dir.parent.path == dir.path) break;
   }
+  dirs.addAll((Platform.environment['PATH'] ?? '')
+      .split(Platform.isWindows ? ';' : ':')
+      .where((d) => d.isNotEmpty));
   for (final d in dirs) {
     final f = File(p.join(d, agentBinaryName));
     if (f.existsSync()) return f.path;

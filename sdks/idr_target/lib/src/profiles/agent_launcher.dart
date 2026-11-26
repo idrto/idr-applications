@@ -70,7 +70,7 @@ class ProfileAgentLauncher {
           'IDR_CONFIG': configPath(x),
           if (logDir != null) 'IDR_LOG_DIR': logDir,
         }..remove('IDR_ENTITLEMENT_JWT');
-        await Process.start(
+        final proc = await Process.start(
           binaryPath,
           const [],
           workingDirectory: x.dir,
@@ -84,7 +84,14 @@ class ProfileAgentLauncher {
           if (s != null) return s;
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
-        throw StateError('The Target agent did not answer within ${startTimeout.inSeconds} s. See its log.');
+        // Never leave it running: the next start would add another copy, and
+        // copies of one host knock each other off Presence.
+        Process.killPid(proc.pid);
+        throw StateError(
+          'The Target agent at $binaryPath did not answer within '
+          '${startTimeout.inSeconds} s, so it was stopped. It may be an older '
+          'version without profile support; see its log.',
+        );
   }
 
   /// Intentional stop: records `stopped` first, so no client restarts it,

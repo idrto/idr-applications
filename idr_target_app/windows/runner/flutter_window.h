@@ -6,6 +6,8 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -13,7 +15,8 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  // |show_message|: a second launch broadcasts it to bring this window up.
+  FlutterWindow(const flutter::DartProject& project, UINT show_message);
   virtual ~FlutterWindow();
 
  protected:
@@ -32,6 +35,17 @@ class FlutterWindow : public Win32Window {
 
   // "idr/window": Dart asks to hide to the tray; the tray asks Dart to quit.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+
+  UINT show_message_;
+
+  // Set by Dart ("setTrayProfiles"); listed in the tray menu.
+  struct TrayProfile {
+    std::string id;
+    std::wstring label;
+    bool serving;
+    bool current;
+  };
+  std::vector<TrayProfile> tray_profiles_;
 
   void HideToTray();
   void RestoreFromTray();

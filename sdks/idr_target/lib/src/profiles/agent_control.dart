@@ -166,8 +166,11 @@ class ProfileAgentClient {
     final port = ReceivePort();
     final msgs = StreamIterator<dynamic>(port);
     await Isolate.spawn(_leaseWorker, [port.sendPort, agentName, cancel], debugName: 'idr_agent_lease');
+    var cleaned = false;
     void cleanup() {
-      port.close();
+      if (cleaned) return;
+      cleaned = true;
+      port.close(); // an open port would keep the process alive
       k.closeHandle(cancel);
     }
 
@@ -195,10 +198,13 @@ class ProfileAgentClient {
         events.add(jsonDecode(msgs.current as String) as Map<String, dynamic>);
       }
       await events.close();
+      // The agent ended it (stopping or gone): nothing will call release().
+      cleanup();
       if (!done.isCompleted) done.complete();
     }());
     final initial = _checked(Map<String, dynamic>.from(reply['data'] as Map));
     return AgentLease._(initial, events.stream, () async {
+      if (cleaned) return;
       k.setEvent(cancel);
       await done.future.timeout(const Duration(seconds: 5), onTimeout: () {});
       cleanup();

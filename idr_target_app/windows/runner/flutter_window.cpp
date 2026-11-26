@@ -4,6 +4,8 @@
 #include <shellapi.h>
 
 #include <optional>
+#include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
@@ -13,6 +15,30 @@ namespace {
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kTrayOpen = 1;
 constexpr UINT kTrayQuit = 2;
+constexpr UINT kTrayStopAll = 3;
+constexpr UINT kTrayProfileBase = 100;
+
+std::wstring Wide(const std::string& s) {
+  if (s.empty()) return L"";
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+  std::wstring w(n, 0);
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+  return w;
+}
+
+std::string Str(const flutter::EncodableMap& m, const char* key) {
+  auto it = m.find(flutter::EncodableValue(key));
+  if (it == m.end()) return "";
+  const auto* v = std::get_if<std::string>(&it->second);
+  return v ? *v : "";
+}
+
+bool Flag(const flutter::EncodableMap& m, const char* key) {
+  auto it = m.find(flutter::EncodableValue(key));
+  if (it == m.end()) return false;
+  const auto* v = std::get_if<bool>(&it->second);
+  return v && *v;
+}
 
 NOTIFYICONDATAW TrayIcon(HWND hwnd) {
   NOTIFYICONDATAW nid{};
@@ -24,8 +50,9 @@ NOTIFYICONDATAW TrayIcon(HWND hwnd) {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             UINT show_message)
+    : project_(project), show_message_(show_message) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -53,6 +80,22 @@ bool FlutterWindow::OnCreate() {
       [this](const auto& call, auto result) {
         if (call.method_name() == "hideToTray") {
           HideToTray();
+          result->Success();
+        } else if (call.method_name() == "show") {
+          RestoreFromTray();
+          result->Success();
+        } else if (call.method_name() == "setTrayProfiles") {
+          // [{id, label, serving, current}, ...]
+          tray_profiles_.clear();
+          const auto* list = std::get_if<flutter::EncodableList>(call.arguments());
+          if (list) {
+            for (const auto& item : *list) {
+              const auto* m = std::get_if<flutter::EncodableMap>(&item);
+              if (!m) continue;
+              tray_profiles_.push_back({Str(*m, "id"), Wide(Str(*m, "label")),
+                                        Flag(*m, "serving"), Flag(*m, "current")});
+            }
+          }
           result->Success();
         } else {
           result->NotImplemented();
@@ -87,7 +130,7 @@ void FlutterWindow::RestoreFromTray() {
   HWND hwnd = GetHandle();
   NOTIFYICONDATAW nid = TrayIcon(hwnd);
   Shell_NotifyIconW(NIM_DELETE, &nid);
-  ShowWindow(hwnd, SW_SHOW);
+  ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   SetForegroundWindow(hwnd);
 }
 
@@ -95,7 +138,18 @@ void FlutterWindow::ShowTrayMenu() {
   HWND hwnd = GetHandle();
   HMENU menu = CreatePopupMenu();
   AppendMenuW(menu, MF_STRING, kTrayOpen, L"Open idr Target");
-  AppendMenuW(menu, MF_STRING, kTrayQuit, L"Stop agent and exit");
+  if (!tray_profiles_.empty()) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    for (size_t i = 0; i < tray_profiles_.size(); ++i) {
+      const auto& x = tray_profiles_[i];
+      std::wstring text = x.label + (x.serving ? L"  (serving)" : L"");
+      AppendMenuW(menu, MF_STRING | (x.current ? MF_CHECKED : 0),
+                  kTrayProfileBase + (UINT)i, text.c_str());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kTrayStopAll, L"Stop all agents");
+  }
+  AppendMenuW(menu, MF_STRING, kTrayQuit, L"Quit");
   POINT pt;
   GetCursorPos(&pt);
   // Required so the menu closes when the user clicks elsewhere.
@@ -105,9 +159,19 @@ void FlutterWindow::ShowTrayMenu() {
   DestroyMenu(menu);
   if (cmd == kTrayOpen) {
     RestoreFromTray();
-  } else if (cmd == kTrayQuit && channel_) {
-    // Dart stops the agent, then exits the app.
+  } else if (!channel_) {
+    return;
+  } else if (cmd == kTrayQuit) {
+    // Dart asks about serving profiles (showing the window), then exits.
     channel_->InvokeMethod("quit", nullptr);
+  } else if (cmd == kTrayStopAll) {
+    channel_->InvokeMethod("stopAll", nullptr);
+  } else if (cmd >= kTrayProfileBase &&
+             cmd - kTrayProfileBase < tray_profiles_.size()) {
+    RestoreFromTray();
+    channel_->InvokeMethod(
+        "openProfile", std::make_unique<flutter::EncodableValue>(
+                           tray_profiles_[cmd - kTrayProfileBase].id));
   }
 }
 
@@ -132,6 +196,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  if (message == show_message_) {
+    RestoreFromTray();
+    return 0;
   }
 
   switch (message) {

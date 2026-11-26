@@ -10,18 +10,14 @@ String get portalBaseUrl => IdrFlavor.current.billingPortalUrl;
 String get agentBinaryName =>
     Platform.isWindows ? 'target-agent.exe' : 'target-agent';
 
-/// `target-agent` path: `IDR_TARGET_AGENT` -> next to this executable -> `PATH`
-/// -> the repo build (`agents_engine/agent/target/{release,debug}` above the
-/// current directory or the executable). Null when it cannot be found.
+/// `target-agent` path: `IDR_TARGET_AGENT` -> next to this executable -> the
+/// repo build (`agents_engine/agent/target/{release,debug}` above the
+/// current directory or the executable) -> `PATH`. Null when it cannot be found.
 String? resolveAgentBinary() {
   final fromEnv = Platform.environment['IDR_TARGET_AGENT']?.trim();
   if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
-  final dirs = [
-    File(Platform.resolvedExecutable).parent.path,
-    ...(Platform.environment['PATH'] ?? '')
-        .split(Platform.isWindows ? ';' : ':')
-        .where((d) => d.isNotEmpty),
-  ];
+  // The repo build before PATH: an older install on PATH has no profile IPC.
+  final dirs = [File(Platform.resolvedExecutable).parent.path];
   for (final start in [
     Directory.current,
     File(Platform.resolvedExecutable).parent,
@@ -33,6 +29,9 @@ String? resolveAgentBinary() {
       if (dir.parent.path == dir.path) break;
     }
   }
+  dirs.addAll((Platform.environment['PATH'] ?? '')
+      .split(Platform.isWindows ? ';' : ':')
+      .where((d) => d.isNotEmpty));
   for (final d in dirs) {
     final f = File(p.join(d, agentBinaryName));
     if (f.existsSync()) return f.path;

@@ -11,8 +11,57 @@ class ProfileScope extends InheritedNotifier<ProfileHost> {
       context.dependOnInheritedWidgetOfExactType<ProfileScope>()?.notifier;
 }
 
-/// What happens to the old profile's agent on a switch.
-enum _OnSwitch { keep, stop }
+/// Keep or stop the serving profile, optionally without asking again.
+class _SwitchDialog extends StatefulWidget {
+  const _SwitchDialog({required this.from, required this.to});
+
+  final String from;
+  final String to;
+
+  @override
+  State<_SwitchDialog> createState() => _SwitchDialogState();
+}
+
+class _SwitchDialogState extends State<_SwitchDialog> {
+  bool _thisProfile = false;
+  bool _all = false;
+
+  void _done(bool keep) => Navigator.pop(context, (keep: keep, thisProfile: _thisProfile, all: _all));
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text('Switch to ${widget.to}?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${widget.from} is connected. Keep its connection active in the background, or close it?'),
+            const SizedBox(height: 12),
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _thisProfile,
+              onChanged: _all ? null : (v) => setState(() => _thisProfile = v ?? false),
+              title: Text("Don't ask again for ${widget.from}"),
+            ),
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _all,
+              onChanged: (v) => setState(() => _all = v ?? false),
+              title: const Text("Don't ask again for any profile"),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => _done(false), child: const Text('Close connection')),
+          FilledButton(autofocus: true, onPressed: () => _done(true), child: const Text('Keep active')),
+        ],
+      );
+}
 
 /// Top-bar menu: the current profile, the others, new and rename. Nothing
 /// when the app runs without profiles (tests).
@@ -27,9 +76,10 @@ class ProfileSwitcher extends StatelessWidget {
     return PopupMenuButton<Object>(
       tooltip: 'Switch profile',
       onSelected: (v) => switch (v) {
-        TargetProfile x => _switch(context, host, x),
+        TargetProfile x => switchProfile(context, host, x),
         'new' => _create(context, host),
         'rename' => _rename(context, host, current),
+        'ask' => host.forgetSwitchChoices(),
         _ => null,
       },
       itemBuilder: (_) => [
@@ -46,6 +96,8 @@ class ProfileSwitcher extends StatelessWidget {
         const PopupMenuDivider(),
         const PopupMenuItem<Object>(value: 'new', child: Text('New profile…')),
         const PopupMenuItem<Object>(value: 'rename', child: Text('Rename this profile…')),
+        if (host.hasRememberedSwitch)
+          const PopupMenuItem<Object>(value: 'ask', child: Text('Ask again when switching')),
       ],
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         const Icon(Icons.switch_account_outlined, size: 16),
@@ -56,29 +108,27 @@ class ProfileSwitcher extends StatelessWidget {
     );
   }
 
-  /// ADR-0020 §3: a serving agent is kept or stopped on purpose, never silently.
-  static Future<void> _switch(BuildContext context, ProfileHost host, TargetProfile x) async {
+  /// ADR-0020 §3: a serving agent is kept or stopped on purpose, never
+  /// silently: asked, or the choice the user asked us to remember.
+  static Future<void> switchProfile(BuildContext context, ProfileHost host, TargetProfile x) async {
     final c = host.controller!;
+    final from = c.profile!;
     var keep = true;
     if (c.agentRunning) {
-      final choice = await showDialog<_OnSwitch>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Switch to ${x.label}?'),
-          content: Text('${c.profile!.label} is serving. Keep it serving in the background, or stop it?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            TextButton(onPressed: () => Navigator.pop(ctx, _OnSwitch.stop), child: const Text('Stop it')),
-            FilledButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(ctx, _OnSwitch.keep),
-              child: const Text('Keep serving'),
-            ),
-          ],
-        ),
-      );
-      if (choice == null) return;
-      keep = choice == _OnSwitch.keep;
+      final remembered = host.rememberedSwitch(from.id);
+      if (remembered != null) {
+        keep = remembered;
+      } else {
+        final answer = await showDialog<({bool keep, bool thisProfile, bool all})>(
+          context: context,
+          builder: (_) => _SwitchDialog(from: from.label, to: x.label),
+        );
+        if (answer == null) return;
+        keep = answer.keep;
+        if (answer.all || answer.thisProfile) {
+          await host.rememberSwitch(from.id, keep: keep, forAll: answer.all);
+        }
+      }
     }
     await host.switchTo(x, keepOld: keep);
   }
@@ -88,7 +138,7 @@ class ProfileSwitcher extends StatelessWidget {
     if (label == null || !context.mounted) return;
     try {
       final x = await host.create(label);
-      if (context.mounted) await _switch(context, host, x);
+      if (context.mounted) await switchProfile(context, host, x);
     } on ProfileException catch (e) {
       if (context.mounted) _toast(context, e.message);
     }

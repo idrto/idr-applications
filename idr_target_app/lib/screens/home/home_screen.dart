@@ -650,17 +650,11 @@ class _DiagnosticsSectionState extends State<DiagnosticsSection> {
     } catch (e) {
       out.add(('idr_dp library', false, 'not loaded ($e). Set IDR_DP_LIB.'));
     }
-    try {
-      final s = await Socket.connect(
-        '127.0.0.1',
-        9091,
-        timeout: const Duration(seconds: 1),
-      );
-      s.destroy();
-      out.add(('Agent process', true, 'running (metrics port 9091 answers)'));
-    } catch (_) {
-      out.add(('Agent process', true, 'not running'));
-    }
+    // The profile's agent answers on its own pipe (no metrics port).
+    final c = mounted ? ProfileScope.of(context)?.controller : null;
+    final x = c?.profile;
+    final up = x != null && await c!.profiles!.launcher.client(x).status() != null;
+    out.add(('Agent process', true, up ? 'running (answers on its profile pipe)' : 'not running'));
     if (mounted) {
       setState(() {
         _checks = out;

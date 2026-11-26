@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse, AppExitType;
 
@@ -51,7 +52,8 @@ class _TargetAppState extends State<TargetApp> {
   TargetController? get _c => widget.controller ?? _host?.controller;
   final _nav = GlobalKey<NavigatorState>();
 
-  /// Windows runner (flutter_window.cpp): `hideToTray`; the tray menu calls `quit`.
+  /// Windows runner (flutter_window.cpp): `hideToTray`, `show`,
+  /// `setTrayProfiles`; the tray calls `quit`, `stopAll`, `openProfile`.
   static const _window = MethodChannel('idr/window');
   late final AppLifecycleListener _life;
 
@@ -61,11 +63,20 @@ class _TargetAppState extends State<TargetApp> {
     if (widget.controller != null) {
       widget.controller!.boot();
     } else {
-      _host = ProfileHost()..boot();
+      _host = ProfileHost()
+        ..addListener(_syncTray)
+        ..boot();
     }
     _life = AppLifecycleListener(onExitRequested: _onExitRequested);
     _window.setMethodCallHandler((call) async {
-      if (call.method == 'quit') await _stopAndExit();
+      switch (call.method) {
+        case 'quit':
+          await _quit();
+        case 'stopAll':
+          await _stopAll();
+        case 'openProfile':
+          await _openProfile(call.arguments as String);
+      }
     });
   }
 
@@ -123,10 +134,87 @@ class _TargetAppState extends State<TargetApp> {
     }
   }
 
-  Future<void> _stopAndExit() async {
-    await _c?.target.stop();
-    await ServicesBinding.instance.exitApplication(AppExitType.required);
+  /// The tray lists every profile and whether it serves (ADR-0020 §5).
+  void _syncTray() {
+    final h = _host;
+    if (h == null || !Platform.isWindows) return;
+    final current = h.controller?.profile?.id;
+    unawaited(_window.invokeMethod<void>('setTrayProfiles', [
+      for (final x in h.all)
+        {'id': x.id, 'label': x.label, 'serving': h.serving.contains(x.id), 'current': x.id == current},
+    ]).catchError((Object _) {}));
   }
+
+  /// Tray > Quit: release this app's leases. Serving profiles are stopped or
+  /// left running on purpose, never silently.
+  Future<void> _quit() async {
+    final h = _host;
+    if (h == null) {
+      await _c?.target.stop();
+      return _exit();
+    }
+    await h.refreshServing();
+    final serving = h.servingProfiles;
+    if (serving.isNotEmpty) {
+      final stop = await _ask(
+        'Quit idr Target?',
+        '${serving.map((x) => x.label).join(', ')} ${serving.length == 1 ? 'is' : 'are'} serving. '
+            'Left running, they serve until their sign-in expires (about an hour) '
+            'unless an idr app is open, including `idr start`.',
+        yes: 'Stop and quit',
+        no: 'Leave running',
+      );
+      if (stop == null) return;
+      stop ? await h.stopAll() : await h.keepAllServing();
+    }
+    await _exit();
+  }
+
+  /// Tray > Stop all agents: one confirmation, then an intentional stop of
+  /// each (also those the CLI uses).
+  Future<void> _stopAll() async {
+    final h = _host;
+    if (h == null) return;
+    await h.refreshServing();
+    final serving = h.servingProfiles;
+    if (serving.isEmpty) return;
+    final ok = await _ask(
+      'Stop all agents?',
+      'Stops ${serving.map((x) => x.label).join(', ')} for every app on this machine, '
+          '`idr start` included. Open sessions end.',
+      yes: 'Stop all',
+    );
+    if (ok == true) await h.stopAll();
+  }
+
+  Future<void> _openProfile(String id) async {
+    final h = _host;
+    final ctx = _nav.currentContext;
+    final x = h?.all.where((e) => e.id == id).firstOrNull;
+    if (h == null || x == null || ctx == null || h.controller?.profile?.id == id) return;
+    await ProfileSwitcher.switchProfile(ctx, h, x);
+  }
+
+  /// True for [yes], false for [no], null for Cancel. Shows the window first.
+  Future<bool?> _ask(String title, String text, {required String yes, String? no}) async {
+    await _window.invokeMethod<void>('show').catchError((Object _) {});
+    final ctx = _nav.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    return showDialog<bool>(
+      context: ctx,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          if (no != null) TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(no)),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exit() => ServicesBinding.instance.exitApplication(AppExitType.required);
 
   @override
   Widget build(BuildContext context) {

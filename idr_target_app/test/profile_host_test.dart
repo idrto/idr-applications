@@ -57,4 +57,31 @@ void main() {
     expect((await profiles.registry.get(work.id))!.keep, isFalse, reason: 'nothing was serving, so nothing to keep');
     host.dispose();
   });
+
+  test("don't ask again: per profile wins over all, and survives a restart", () async {
+    final work = await profiles.registry.create('Work');
+    final home = await profiles.registry.create('Home');
+    final host = ProfileHost(profiles);
+    await host.boot();
+    expect(host.rememberedSwitch(work.id), isNull);
+    expect(host.hasRememberedSwitch, isFalse);
+
+    await host.rememberSwitch(work.id, keep: false, forAll: false);
+    expect(host.rememberedSwitch(work.id), isFalse);
+    expect(host.rememberedSwitch(home.id), isNull, reason: 'only that profile');
+
+    await host.rememberSwitch(home.id, keep: true, forAll: true);
+    expect(host.rememberedSwitch(home.id), isTrue);
+    expect(host.rememberedSwitch(work.id), isFalse, reason: "the profile's own choice wins");
+    host.dispose();
+
+    final again = ProfileHost(profiles);
+    await again.boot();
+    expect(again.rememberedSwitch(work.id), isFalse);
+    expect(again.rememberedSwitch('other'), isTrue);
+    await again.forgetSwitchChoices();
+    expect(again.rememberedSwitch(work.id), isNull);
+    expect(again.hasRememberedSwitch, isFalse);
+    again.dispose();
+  });
 }

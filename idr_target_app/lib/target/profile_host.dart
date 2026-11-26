@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:idr_target/idr_target.dart';
+import 'package:path/path.dart' as p;
 
 import 'target_controller.dart';
 import 'target_env.dart';
@@ -23,7 +28,89 @@ class ProfileHost extends ChangeNotifier {
   List<TargetProfile> all = const [];
   String? error;
 
+  /// Profile ids whose agent answers (any app's), refreshed every 5 s.
+  Set<String> serving = const {};
+  Timer? _poll;
+
+  Future<void> refreshServing() async {
+    final now = {
+      for (final x in all)
+        if (await profiles.launcher.client(x).status() != null) x.id,
+    };
+    if (setEquals(now, serving)) return;
+    serving = now;
+    notifyListeners();
+  }
+
+  /// Serving profiles, the current one included.
+  List<TargetProfile> get servingProfiles => [for (final x in all) if (serving.contains(x.id)) x];
+
+  /// Stops every serving agent (an intentional stop, for every app).
+  Future<void> stopAll() async {
+    for (final x in servingProfiles) {
+      final c = controller;
+      if (c != null && c.profile?.id == x.id) {
+        await c.target.stop();
+      } else {
+        await profiles.launcher.stop(x);
+      }
+    }
+    await refreshServing();
+  }
+
+  /// Quit, leaving serving agents up: their keep flag holds them once this
+  /// app's leases are gone (they serve until their token expires, U1).
+  Future<void> keepAllServing() async {
+    for (final x in servingProfiles) {
+      await profiles.launcher.keep(x, true);
+    }
+  }
+
+  // --- Remembered switch choice ("Don't ask again") -------------------------
+
+  /// `{"all": "keep"|"stop", "profiles": {"<id>": "keep"|"stop"}}`, GUI only.
+  File get _switchFile => File(p.join(profiles.registry.file.parent.path, 'switch-gui.json'));
+  Map<String, dynamic> _switch = const {};
+
+  Future<void> _loadSwitch() async {
+    try {
+      _switch = jsonDecode(await _switchFile.readAsString()) as Map<String, dynamic>;
+    } catch (_) {
+      _switch = const {};
+    }
+  }
+
+  /// What to do with [profileId]'s serving agent on a switch without asking:
+  /// true keep, false stop, null ask. The profile's own choice wins.
+  bool? rememberedSwitch(String profileId) {
+    final v = (_switch['profiles'] as Map?)?[profileId] ?? _switch['all'];
+    return v == null ? null : v == 'keep';
+  }
+
+  bool get hasRememberedSwitch =>
+      _switch['all'] != null || ((_switch['profiles'] as Map?)?.isNotEmpty ?? false);
+
+  Future<void> rememberSwitch(String profileId, {required bool keep, required bool forAll}) async {
+    final v = keep ? 'keep' : 'stop';
+    final next = {
+      ..._switch,
+      if (forAll) 'all': v,
+      if (!forAll) 'profiles': {...?(_switch['profiles'] as Map?), profileId: v},
+    };
+    await _switchFile.writeAsString(jsonEncode(next));
+    _switch = next;
+    notifyListeners();
+  }
+
+  Future<void> forgetSwitchChoices() async {
+    if (_switchFile.existsSync()) await _switchFile.delete();
+    _switch = const {};
+    notifyListeners();
+  }
+
   Future<void> boot() async {
+    await _loadSwitch();
+    _poll ??= Timer.periodic(const Duration(seconds: 5), (_) => unawaited(refreshServing()));
     try {
       final r = await profiles.select();
       all = await profiles.registry.list();
@@ -39,6 +126,7 @@ class ProfileHost extends ChangeNotifier {
       error = describeError(e);
     }
     notifyListeners();
+    await refreshServing();
   }
 
   Future<void> _open(TargetProfile x) async {
@@ -93,6 +181,7 @@ class ProfileHost extends ChangeNotifier {
 
   @override
   void dispose() {
+    _poll?.cancel();
     controller?.dispose();
     super.dispose();
   }

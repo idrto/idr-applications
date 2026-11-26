@@ -9,22 +9,9 @@ import 'package:path/path.dart' as p;
 import 'billing.dart';
 import 'target.dart';
 
-/// The agent's fixed metrics listener (`[telemetry] metrics_listen`).
-const agentMetricsPort = 9091;
-
-// ponytail: "running" = something answers on the agent's metrics port; the
-// pid file goes stale when the agent is killed. Ask the agent itself if it
-// ever grows a status endpoint.
-Future<bool> agentRunning() async {
-  try {
-    final s = await Socket.connect('127.0.0.1', agentMetricsPort,
-        timeout: const Duration(seconds: 1));
-    s.destroy();
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
+/// This profile's agent answers on its IPC (profile agents have metrics off).
+Future<bool> agentRunning() async =>
+    (await cliProfiles.launcher.client(await cliProfile()).status()) != null;
 
 const _agentHint = 'cargo build --release -p target-agent --features webrtc, '
     'then put it next to idr, on PATH, or set IDR_TARGET_AGENT.';
@@ -100,7 +87,7 @@ class DoctorCommand extends Command<int> {
           await _agentConfigCheck(agent, File(p.join(dir, 'target.local.toml'))),
           await agentRunning()
               ? const Check('agent process', CheckStatus.ok,
-                  'running (metrics port $agentMetricsPort answers)')
+                  'running (answers on its profile pipe)')
               : const Check('agent process', CheckStatus.warn, 'not running',
                   hint: 'idr start'),
         ];
