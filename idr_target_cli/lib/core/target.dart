@@ -14,8 +14,73 @@ String get portalBaseUrl => IdrFlavor.current.billingPortalUrl;
 Directory get cliDirectory =>
     Directory(p.join(idrTargetStateDirectory.path, 'idrt'));
 
-/// The Target store shared with the Target GUI ([targetStoreFile]).
-final cliStore = SessionStore();
+/// `--profile` (stripped from the arguments in `bin/idr.dart`) or `IDR_PROFILE`.
+String? profileFlag;
+
+/// Removes a global `--profile <x>` / `--profile=<x>` from [args] into
+/// [profileFlag]. A missing value is a usage error.
+List<String> takeProfileFlag(List<String> args) {
+  final rest = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    final a = args[i];
+    if (a == '--') {
+      rest.addAll(args.skip(i));
+      break;
+    }
+    if (a.startsWith('--profile=')) {
+      profileFlag = a.substring('--profile='.length);
+    } else if (a == '--profile') {
+      if (i + 1 >= args.length) throw ArgumentError('--profile needs a profile label or id');
+      profileFlag = args[++i];
+    } else {
+      rest.add(a);
+    }
+  }
+  return rest;
+}
+
+TargetProfiles? _profiles;
+Future<TargetProfile>? _cliProfile;
+
+TargetProfiles get cliProfiles => _profiles ??= TargetProfiles(
+      app: 'cli',
+      agentBinaryPath: resolveAgentBinary() ?? agentBinaryName,
+    );
+
+/// This run's profile (ADR-0020 §2): `--profile`, `IDR_PROFILE`, the CLI's
+/// saved choice, the only profile, or a menu. Never a guess when not
+/// interactive.
+Future<TargetProfile> cliProfile() => _cliProfile ??= _selectProfile();
+
+Future<TargetProfile> _selectProfile() async {
+  final want = profileFlag ?? Platform.environment['IDR_PROFILE'];
+  final r = await cliProfiles.select(explicit: want);
+  switch (r) {
+    case Selected(:final profile):
+      return profile;
+    case UnknownProfile(:final requested):
+      throw CliError(CliExit.usage, 'No profile "$requested".',
+          hint: 'See `idr profiles`.', code: 'PROFILE_NOT_FOUND');
+    case NoProfiles():
+      throw const CliError(CliExit.failure, 'No profile.', code: 'PROFILE_REQUIRED');
+    case ChoiceRequired(:final profiles):
+      if (!ui.interactive) {
+        throw CliError(CliExit.usage, 'Several profiles on this machine.',
+            hint: 'Pass --profile <label>: ${profiles.map((x) => x.label).join(', ')}',
+            code: 'PROFILE_REQUIRED');
+      }
+      final x = ui.choose('Which profile?', profiles,
+          flag: '--profile', display: (x) => x.label);
+      await cliProfiles.selection.save(x.id);
+      return x;
+  }
+}
+
+Future<SessionStore>? _store;
+
+/// This run's profile store (one instance, shared with its [IdrTarget]).
+Future<SessionStore> cliStore() => _store ??=
+    cliProfile().then((x) => SessionStore.forProfileDir(x.dir));
 
 String get agentBinaryName =>
     Platform.isWindows ? 'target-agent.exe' : 'target-agent';
@@ -45,22 +110,19 @@ String? resolveAgentBinary() {
   return null;
 }
 
-IdrTarget createTarget() {
-  return IdrTarget(
-    config: IdrTargetConfig(
-      controlPlaneUrl: Uri.parse(IdrFlavor.current.controlPlaneUrl()),
-      discoveryUrl: IdrFlavor.current.discoveryUrl,
-      agentBinaryPath: resolveAgentBinary() ?? agentBinaryName,
-      mode: IdrFlavor.current.isDev
-          ? IdrTargetMode.development
-          : IdrTargetMode.production,
-      nativeSignIn: IdrFlavor.current.nativeSignIn,
-      // Agent files in the SDK default dir, shared with the GUI: one Target per
-      // machine, and only one app runs its agent at a time.
-    ),
-    store: cliStore,
-  );
-}
+Future<IdrTarget> createTarget() async => cliProfiles.open(
+      await cliProfile(),
+      store: await cliStore(),
+      IdrTargetConfig(
+        controlPlaneUrl: Uri.parse(IdrFlavor.current.controlPlaneUrl()),
+        discoveryUrl: IdrFlavor.current.discoveryUrl,
+        agentBinaryPath: resolveAgentBinary() ?? agentBinaryName,
+        mode: IdrFlavor.current.isDev
+            ? IdrTargetMode.development
+            : IdrTargetMode.production,
+        nativeSignIn: IdrFlavor.current.nativeSignIn,
+      ),
+    );
 
 /// Billing org this machine is bound to (Enterprise); null = personal (`me`).
 typedef CliOrg = ({String slug, String name, String role});
@@ -68,7 +130,7 @@ typedef CliOrg = ({String slug, String name, String role});
 const _orgKey = 'idrt.org';
 
 Future<CliOrg?> loadOrg() async {
-  final j = await cliStore.readJson(_orgKey);
+  final j = await (await cliStore()).readJson(_orgKey);
   if (j == null) return null;
   return (
     slug: j['slug'] as String,
@@ -79,7 +141,7 @@ Future<CliOrg?> loadOrg() async {
 
 /// Binds this machine to [org] and remembers it for [email]'s org picker.
 Future<void> saveOrg(CliOrg org, String email) async {
-  await cliStore.writeJson(_orgKey, {
+  await (await cliStore()).writeJson(_orgKey, {
     'slug': org.slug,
     'name': org.name,
     'role': org.role,
@@ -92,7 +154,7 @@ File get knownOrgsFile => File(p.join(cliDirectory.path, 'orgs.json'));
 
 /// Unbinds the org (and the zone picked in it).
 Future<void> clearOrg() async {
-  await cliStore.deleteSecret(_orgKey);
+  await (await cliStore()).deleteSecret(_orgKey);
   await clearZoneContext();
 }
 
@@ -111,7 +173,7 @@ bool canBill(String role) => role == 'owner' || role == 'admin';
 
 /// Restore state (no agent launch), run [body], always dispose.
 Future<T> withTarget<T>(Future<T> Function(IdrTarget target) body) async {
-  final target = createTarget();
+  final target = await createTarget();
   try {
     await target.start(launchAgent: false);
     return await body(target);

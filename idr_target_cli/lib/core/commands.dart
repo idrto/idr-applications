@@ -150,7 +150,7 @@ class StartCommand extends Command<int> {
 
   @override
   Future<int> run() async {
-    final target = createTarget();
+    final target = await createTarget();
     final subs = <StreamSubscription<Object?>>[];
     try {
       await target.start(launchAgent: false);
@@ -215,7 +215,8 @@ class StartCommand extends Command<int> {
               ? '(none: `idr services add <name> <url>`)'
               : target.services.map((s) => s.name).join(', '),
         });
-        ui.hint('Ctrl+C to stop.');
+        ui.hint('Ctrl+C detaches: the agent keeps serving while the GUI uses '
+            'it. `idr stop` stops it for both.');
       });
       await ProcessSignal.sigint.watch().first;
       return CliExit.ok;
@@ -226,6 +227,22 @@ class StartCommand extends Command<int> {
       await target.dispose();
     }
   }
+}
+
+/// `idr stop` — stop this profile's agent, whichever app started it.
+class StopCommand extends Command<int> {
+  @override
+  String get name => 'stop';
+
+  @override
+  String get description => "Stop this profile's agent (also when the GUI started it).";
+
+  @override
+  Future<int> run() => withTarget((target) async {
+        await target.stop();
+        ui.result({'stopped': true}, human: () => ui.success('Agent stopped.'));
+        return CliExit.ok;
+      });
 }
 
 class ServicesCommand extends Command<int> {

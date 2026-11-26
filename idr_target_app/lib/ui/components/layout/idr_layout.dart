@@ -40,6 +40,7 @@ class IdrShellBar extends StatelessWidget {
     this.userInitial,
     this.userLabel,
     this.orgLabel,
+    this.trailing,
   });
 
   final String title;
@@ -48,6 +49,9 @@ class IdrShellBar extends StatelessWidget {
   final String? userInitial;
   final String? userLabel;
   final String? orgLabel;
+
+  /// Shown before the user, e.g. a profile switcher.
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -84,6 +88,7 @@ class IdrShellBar extends StatelessWidget {
           ),
           if (tag != null) ...[const SizedBox(width: 8), IdrTag(label: tag!)],
           const Spacer(),
+          if (trailing != null) ...[trailing!, const SizedBox(width: 12)],
           if (userInitial != null) ...[
             CircleAvatar(
               radius: 12,

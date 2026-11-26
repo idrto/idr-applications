@@ -33,7 +33,7 @@ class TransferCommand extends Command<int> {
 
 /// The running agent's transfers, from this machine's Target config.
 Future<T> withTransfers<T>(Future<T> Function(TargetTransfers t) body) async {
-  final target = createTarget();
+  final target = await createTarget();
   try {
     return await body(target.transfers);
   } on TargetTransferException catch (e) {

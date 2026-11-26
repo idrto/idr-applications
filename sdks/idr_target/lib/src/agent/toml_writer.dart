@@ -4,6 +4,39 @@ import 'package:path/path.dart' as p;
 
 import '../services/service_entry.dart';
 
+/// What makes an agent a profile agent (ADR-0020). Null in [TomlWriter.profile]
+/// = the single-profile agent of today, written exactly as before.
+class ProfileAgentToml {
+  const ProfileAgentToml({
+    required this.flavor,
+    required this.profileId,
+    required this.dataDir,
+    this.workerThreads,
+    this.idleShutdownSeconds = 60,
+  });
+
+  /// `[ipc]`: the agent's pipe becomes `idr-target-agent-<flavor>-<profileId>-<SID>`.
+  final String flavor;
+  final String profileId;
+
+  /// `[file_transfer].data_dir`, written even with transfers off: it holds the
+  /// Unix IPC socket the SDK connects to.
+  final String dataDir;
+
+  /// `[runtime].worker_threads`; null = [defaultWorkerThreads].
+  final int? workerThreads;
+
+  /// `[runtime].idle_shutdown_seconds`: stop after this long unattached.
+  final int idleShutdownSeconds;
+
+  /// min(4, CPU count): validated under active sessions (ADR-0020, "Worker
+  /// limit validation"); 2 measurably throttled concurrent sessions.
+  static int get defaultWorkerThreads {
+    final n = Platform.numberOfProcessors;
+    return n < 4 ? (n < 1 ? 1 : n) : 4;
+  }
+}
+
 /// Writes `target.local.toml`. [fqhn] must be API-verified.
 class TomlWriter {
   TomlWriter({
@@ -34,7 +67,11 @@ class TomlWriter {
     this.fileTransferInteractive = true,
     this.fileTransferPermittedDirs = const [],
     this.webAccessKey,
+    this.profile,
   });
+
+  /// Profile agent settings; null = today's single-profile agent.
+  final ProfileAgentToml? profile;
 
   final String fqhn;
   final String agentRegion;
@@ -139,7 +176,9 @@ class TomlWriter {
       ..writeln('path = "target-agent.db"')
       ..writeln()
       ..writeln('[telemetry]')
-      ..writeln('metrics_listen = "127.0.0.1:9091"')
+      // Profile agents serve no metrics port: several agents would collide on
+      // one, and `agent_status` carries the Presence state (ADR-0020).
+      ..writeln('metrics_listen = "${profile == null ? '127.0.0.1:9091' : ''}"')
       ..writeln('log_level = "info"')
       ..writeln()
       ..writeln('[shutdown]')
@@ -197,6 +236,26 @@ class TomlWriter {
       }
       buf
         ..writeln('permitted_dirs = [${fileTransferPermittedDirs.map((d) => '"${_esc(d)}"').join(', ')}]')
+        ..writeln();
+    }
+
+    final prof = profile;
+    if (prof != null) {
+      if (!(fileTransferEnabled && hasDp && fileTransferReceiveDir != null)) {
+        buf
+          ..writeln('[file_transfer]')
+          ..writeln('enabled = false')
+          ..writeln('data_dir = "${_esc(prof.dataDir)}"')
+          ..writeln();
+      }
+      buf
+        ..writeln('[runtime]')
+        ..writeln('worker_threads = ${prof.workerThreads ?? ProfileAgentToml.defaultWorkerThreads}')
+        ..writeln('idle_shutdown_seconds = ${prof.idleShutdownSeconds}')
+        ..writeln()
+        ..writeln('[ipc]')
+        ..writeln('flavor = "${_esc(prof.flavor)}"')
+        ..writeln('profile_id = "${_esc(prof.profileId)}"')
         ..writeln();
     }
 

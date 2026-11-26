@@ -27,6 +27,14 @@ export 'src/enterprise/enterprise_org_store.dart';
 export 'src/errors/errors.dart';
 export 'src/idr_target.dart';
 export 'src/plan/business_plan.dart';
+// Profiles: one agent per account and role (ADR-0020).
+export 'src/profiles/agent_control.dart'
+    show AgentControlException, AgentLease, AgentStatus, ProfileAgentClient, profileAgentName;
+export 'src/profiles/agent_launcher.dart';
+export 'src/profiles/profile_registry.dart';
+export 'src/profiles/profile_selection.dart';
+export 'src/profiles/target_profiles.dart';
+export 'src/agent/toml_writer.dart' show ProfileAgentToml;
 export 'src/plan/role_availability.dart';
 export 'src/registration/custom_domain_client.dart'
     show AcmeDomainStatus, CustomDomain, CustomDomainException;

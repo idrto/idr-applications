@@ -38,6 +38,7 @@ class IdrDashboard extends StatelessWidget {
     this.userLabel,
     this.orgLabel,
     this.footer,
+    this.barTrailing,
   });
 
   final String title;
@@ -54,6 +55,7 @@ class IdrDashboard extends StatelessWidget {
   final String? userLabel;
   final String? orgLabel;
   final Widget? footer;
+  final Widget? barTrailing;
 
   @override
   Widget build(BuildContext context) {
@@ -68,6 +70,7 @@ class IdrDashboard extends StatelessWidget {
             userInitial: userInitial,
             userLabel: userLabel,
             orgLabel: orgLabel,
+            trailing: barTrailing,
           ),
           Expanded(
             child: Row(

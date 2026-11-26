@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 
 import '../target/target_controller.dart';
 import '../ui/index.dart';
+import 'profile_switcher.dart';
+
+export 'profile_switcher.dart';
 
 /// Full-screen shell for pre-home screens (sign-in, setup, billing, register).
 class FlowScaffold extends StatelessWidget {
@@ -38,6 +41,7 @@ class FlowScaffold extends StatelessWidget {
                 ? null
                 : s.email[0].toUpperCase(),
             userLabel: s?.email,
+            trailing: const ProfileSwitcher(),
           ),
           Expanded(
             child: ListView(

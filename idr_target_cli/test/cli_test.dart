@@ -12,6 +12,7 @@ late Directory tmp;
 Future<ProcessResult> idr(List<String> args, [Map<String, String>? env]) =>
     Process.run(exe, ['--flavor=dev', ...args], environment: {
       'APPDATA': tmp.path,
+      'LOCALAPPDATA': tmp.path,
       'HOME': tmp.path,
       'IDR_CONTROL_PLANE_URL': 'http://127.0.0.1:1',
       'IDR_DISCOVERY_URL': 'http://127.0.0.1:1/.well-known/idr-presence.json',
@@ -101,5 +102,24 @@ void main() {
     expect(checks['target-agent']['detail'], contains('does not exist'));
     expect(checks['sign-in']['status'], 'fail');
     expect(r.exitCode, isNot(0));
+  });
+
+  test('profiles: several need --profile when not interactive', () async {
+    final d = (await Directory(p.join(tmp.path, 'profiles_test')).create()).path;
+    final own = {'APPDATA': d, 'LOCALAPPDATA': d, 'HOME': d};
+    Future<ProcessResult> run(List<String> a, [Map<String, String> e = const {}]) => idr(a, {...own, ...e});
+    expect((await run(['profiles', 'add', 'Work'])).exitCode, 0);
+    expect((await run(['profiles', 'add', 'Home'])).exitCode, 0);
+    expect((await run(['profiles', 'add', 'work'])).exitCode, isNot(0), reason: 'labels are unique, ignoring case');
+    final r = await run(['--json', 'status']);
+    expect(r.exitCode, 64, reason: 'two profiles, no saved choice');
+    expect('${r.stdout}${r.stderr}', contains('PROFILE_REQUIRED'));
+    expect((await run(['--json', 'status'], {'IDR_PROFILE': 'work'})).exitCode, 0, reason: 'IDR_PROFILE, any case');
+    expect((await run(['--json', '--profile', 'Home', 'status'])).exitCode, 0);
+    expect((await run(['--json', 'status'])).exitCode, 0, reason: 'the saved choice');
+    final list = jsonDecode((await run(['--json', 'profiles', 'list'])).stdout as String) as List;
+    expect([for (final x in list) if (x['selected'] == true) x['label']], ['Home']);
+    expect((await run(['profiles', 'remove', 'Home'])).exitCode, 0);
+    expect((await run(['--json', 'status'])).exitCode, 0, reason: 'only Work left');
   });
 }

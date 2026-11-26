@@ -10,7 +10,7 @@ typedef ZoneContext = ({String zone, String role, String entityId});
 const _zoneKey = 'idrt.zone';
 
 Future<ZoneContext?> loadZoneContext() async {
-  final j = await cliStore.readJson(_zoneKey);
+  final j = await (await cliStore()).readJson(_zoneKey);
   if (j == null) return null;
   return (
     zone: j['zone'] as String,
@@ -19,13 +19,13 @@ Future<ZoneContext?> loadZoneContext() async {
   );
 }
 
-Future<void> saveZoneContext(ZoneContext z) => cliStore.writeJson(_zoneKey, {
+Future<void> saveZoneContext(ZoneContext z) async => (await cliStore()).writeJson(_zoneKey, {
   'zone': z.zone,
   'role': z.role,
   'entityId': z.entityId,
 });
 
-Future<void> clearZoneContext() => cliStore.deleteSecret(_zoneKey);
+Future<void> clearZoneContext() async => (await cliStore()).deleteSecret(_zoneKey);
 
 /// One of the signed-in user's zones, as billing reports it.
 typedef MyZone = ({

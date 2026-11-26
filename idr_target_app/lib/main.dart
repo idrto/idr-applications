@@ -9,7 +9,9 @@ import 'package:idr_telemetry_flutter/idr_telemetry_flutter.dart';
 
 import 'screens/flow_screens.dart';
 import 'screens/home/home_screen.dart';
+import 'target/profile_host.dart';
 import 'target/target_controller.dart';
+import 'widgets/profile_switcher.dart';
 
 import 'ui/index.dart'; // Theme used
 
@@ -44,7 +46,9 @@ class TargetApp extends StatefulWidget {
 enum _OnClose { tray, stop }
 
 class _TargetAppState extends State<TargetApp> {
-  late final TargetController _c = widget.controller ?? TargetController();
+  /// Production: the GUI's profiles. Tests inject [TargetApp.controller].
+  ProfileHost? _host;
+  TargetController? get _c => widget.controller ?? _host?.controller;
   final _nav = GlobalKey<NavigatorState>();
 
   /// Windows runner (flutter_window.cpp): `hideToTray`; the tray menu calls `quit`.
@@ -54,7 +58,11 @@ class _TargetAppState extends State<TargetApp> {
   @override
   void initState() {
     super.initState();
-    _c.boot();
+    if (widget.controller != null) {
+      widget.controller!.boot();
+    } else {
+      _host = ProfileHost()..boot();
+    }
     _life = AppLifecycleListener(onExitRequested: _onExitRequested);
     _window.setMethodCallHandler((call) async {
       if (call.method == 'quit') await _stopAndExit();
@@ -64,14 +72,16 @@ class _TargetAppState extends State<TargetApp> {
   @override
   void dispose() {
     _life.dispose();
-    _c.dispose();
+    _host?.dispose();
+    widget.controller?.dispose();
     super.dispose();
   }
 
   /// Closing the window would orphan the agent: ask whether to keep serving
   /// from the tray or stop it.
   Future<AppExitResponse> _onExitRequested() async {
-    if (!_c.ownsAgent) return AppExitResponse.exit;
+    final c = _c;
+    if (c == null || !c.ownsAgent) return AppExitResponse.exit;
     final ctx = _nav.currentContext;
     final choice = ctx == null
         ? _OnClose.stop
@@ -106,7 +116,7 @@ class _TargetAppState extends State<TargetApp> {
         await _window.invokeMethod<void>('hideToTray');
         return AppExitResponse.cancel;
       case _OnClose.stop:
-        await _c.target.stop();
+        await c.target.stop();
         return AppExitResponse.exit;
       case null:
         return AppExitResponse.cancel;
@@ -114,7 +124,7 @@ class _TargetAppState extends State<TargetApp> {
   }
 
   Future<void> _stopAndExit() async {
-    await _c.target.stop();
+    await _c?.target.stop();
     await ServicesBinding.instance.exitApplication(AppExitType.required);
   }
 
@@ -126,10 +136,29 @@ class _TargetAppState extends State<TargetApp> {
       navigatorKey: _nav,
       theme: idrTheme(),
       navigatorObservers: [TelemetryFlutter.routeObserver],
-      home: ListenableBuilder(
-        listenable: _c,
-        builder: (_, _) => _Gate(controller: _c),
-      ),
+      home: _host == null
+          ? ListenableBuilder(
+              listenable: _c!,
+              builder: (_, _) => _Gate(controller: _c!),
+            )
+          : ProfileScope(
+              host: _host!,
+              child: ListenableBuilder(listenable: _host!, builder: (_, _) {
+                final h = _host!;
+                final c = h.controller;
+                if (c != null) {
+                  return ListenableBuilder(
+                    listenable: c,
+                    builder: (_, _) => _Gate(controller: c),
+                  );
+                }
+                if (h.choice != null) return _PickProfile(host: h);
+                if (h.error != null) {
+                  return Scaffold(body: Center(child: Text(h.error!)));
+                }
+                return const SplashScreen();
+              }),
+            ),
     );
   }
 }
@@ -154,4 +183,31 @@ class _Gate extends StatelessWidget {
       Ready() => HomeScreen(controller: c),
     };
   }
+}
+
+/// Several profiles and no saved choice: the user picks (ADR-0020 §2).
+class _PickProfile extends StatelessWidget {
+  const _PickProfile({required this.host});
+
+  final ProfileHost host;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('Choose a profile', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 16),
+              for (final x in host.choice!)
+                ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(x.label),
+                  subtitle: x.email == null ? null : Text(x.email!),
+                  onTap: () => host.pick(x),
+                ),
+            ]),
+          ),
+        ),
+      );
 }

@@ -34,6 +34,12 @@ class SessionStore {
     this.prefix = 'idr.target.auth',
   }) : storage = storage ?? FileAuthStorage(file: targetStoreFile);
 
+  /// A profile's own store, `<dir>/secure/auth.json` (DPAPI, locked across
+  /// processes) - the same layout as the legacy folder, so the migrated
+  /// `Default` profile keeps its sign-in (ADR-0020).
+  factory SessionStore.forProfileDir(String dir) =>
+      SessionStore(storage: FileAuthStorage(file: File(p.join(dir, 'secure', 'auth.json'))));
+
   /// Shared with [BillingAuthClient] so cookies and Target secrets live together.
   final BillingAuthStorage storage;
   final String prefix;

@@ -52,7 +52,7 @@ typedef _Provider = ({
 const _key = 'idrt.provider';
 
 Future<_Provider?> _load() async {
-  final j = await cliStore.readJson(_key);
+  final j = await (await cliStore()).readJson(_key);
   if (j == null) return null;
   return (
     org: j['org'] as String,
@@ -69,7 +69,7 @@ Future<_Provider?> _load() async {
   );
 }
 
-Future<void> _save(_Provider p) => cliStore.writeJson(_key, {
+Future<void> _save(_Provider p) async => (await cliStore()).writeJson(_key, {
       'org': p.org,
       'orgName': p.orgName,
       'tenants': [

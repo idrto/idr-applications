@@ -45,6 +45,23 @@ class TargetController extends ChangeNotifier {
         _injected ?? IdrTarget(config: buildConfig(), store: this.store);
   }
 
+  /// One profile's Target (ADR-0020): its own store and its own agent,
+  /// shared with `idr --profile`.
+  TargetController.forProfile(TargetProfiles this.profiles, TargetProfile this.profile)
+    : store = SessionStore.forProfileDir(profile.dir),
+      _sharedStore = true,
+      _injected = null {
+    target = profiles!.open(profile!, buildConfig(), store: store);
+  }
+
+  /// Set in profile mode.
+  TargetProfiles? profiles;
+  TargetProfile? profile;
+
+  File get _storeFile => profile == null
+      ? targetStoreFile
+      : File(p.join(profile!.dir, 'secure', 'auth.json'));
+
   final SessionStore store;
 
   /// [store] is the machine's Target store, shared with `idr`.
@@ -121,6 +138,11 @@ class TargetController extends ChangeNotifier {
 
   /// `idr start` runs its own agent; show it as serving here.
   Future<void> _checkAgentElsewhere() async {
+    if (profile != null) {
+      // The same profile's agent, started by `idr`: attach and show it.
+      if (state.agent == AgentRuntimeStatus.stopped && !busy) await target.attachAgent();
+      return;
+    }
     final now = registration != null && await target.agentRunningElsewhere();
     if (now == agentElsewhere) return;
     agentElsewhere = now;
@@ -130,9 +152,9 @@ class TargetController extends ChangeNotifier {
   /// `idr login` / `logout` / `register` change the shared store under us:
   /// reload when the account or registration there differs from ours.
   void _watchSharedStore() {
-    final dir = targetStoreFile.parent..createSync(recursive: true);
+    final dir = _storeFile.parent..createSync(recursive: true);
     _storeWatch = dir.watch().listen((e) {
-      if (p.basename(e.path) != p.basename(targetStoreFile.path)) return;
+      if (p.basename(e.path) != p.basename(_storeFile.path)) return;
       _storeChanged?.cancel();
       _storeChanged = Timer(const Duration(milliseconds: 300), _reloadIfChanged);
     });
@@ -201,13 +223,16 @@ class TargetController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Completes when [dispose] has released the agent (a switch waits for it).
+  Future<void> closed = Future<void>.value();
+
   @override
   void dispose() {
     unawaited(_sub?.cancel());
     unawaited(_storeWatch?.cancel());
     _storeChanged?.cancel();
     _agentPoll?.cancel();
-    unawaited(target.dispose());
+    closed = target.dispose();
     super.dispose();
   }
 

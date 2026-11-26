@@ -4,6 +4,7 @@ import 'package:idr_target/idr_target.dart';
 import 'core/billing.dart';
 import 'core/commands.dart';
 import 'core/doctor.dart';
+import 'core/profiles.dart';
 import 'core/transfer.dart';
 import 'menu.dart';
 import 'modes/enterprise.dart';
@@ -33,6 +34,8 @@ Future<int> runIdrtCli(List<String> args) => (CliRunner(
           ..addCommand(LogoutCommand())
           ..addCommand(StatusCommand())
           ..addCommand(StartCommand())
+          ..addCommand(StopCommand())
+          ..addCommand(ProfilesCommand())
           ..addCommand(ServicesCommand())
           ..addCommand(BillingCommand())
           ..addCommand(SubscribeCommand())

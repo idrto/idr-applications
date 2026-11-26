@@ -189,9 +189,10 @@ typedef _CreateFileD = int Function(Pointer<Utf16>, int, int, Pointer<Void>, int
 typedef _RwC = Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>);
 typedef _RwD = int Function(int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Void>);
 
-/// Win32 calls the pipe client needs (kernel32 / advapi32, no extra package).
-class _Win {
-  _Win()
+/// Win32 calls the pipe clients need (kernel32 / advapi32, no extra package).
+/// Internal to this package (also used by the profile agent lease); not exported.
+class PipeWin {
+  PipeWin()
       : _k = DynamicLibrary.open('kernel32.dll'),
         _a = DynamicLibrary.open('advapi32.dll');
 
@@ -259,7 +260,7 @@ void _pipeWorker(List<Object?> args) {
   final agent = args[1]! as String;
   final commands = ReceivePort();
   replies.send(commands.sendPort);
-  final win = _Win();
+  final win = PipeWin();
   final sid = win.processSid(win.currentProcess());
   if (sid == null) {
     replies.send('agent_failed');

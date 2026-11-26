@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:idr_telemetry/idr_telemetry.dart' show defaultLogRoot;
 import 'package:path/path.dart' as p;
 
 import '../config.dart';
@@ -10,6 +11,8 @@ import '../entitlement/agent_token_client.dart';
 import '../errors.dart';
 import '../internal/backoff.dart';
 import '../internal/logging.dart';
+import '../profiles/agent_control.dart';
+import '../profiles/agent_launcher.dart';
 import '../services/service_entry.dart';
 import '../state/agent_runtime_status.dart';
 import 'health_monitor.dart';
@@ -48,8 +51,20 @@ class AgentRuntime {
     this.customDomains,
     this.onStatus,
     this.onAttention,
+    this.profile,
     ProcessManager? processManager,
   }) : _process = processManager;
+
+  /// Set: this runtime drives the profile's own agent (ADR-0020), started
+  /// detached and shared with the other app, held by a lease. Null: today's
+  /// agent, a child process of this app.
+  final AgentProfileBinding? profile;
+  AgentLease? _lease;
+  StreamSubscription<Map<String, dynamic>>? _leaseSub;
+
+  /// This client is letting go of the lease (stop, detach): its end is expected.
+  bool _releasing = false;
+  final _crashes = <DateTime>[];
 
   final IdrTargetConfig config;
   final Directory Function() configDir;
@@ -167,9 +182,23 @@ class AgentRuntime {
       fileTransferPermittedDirs: config.fileTransfer.permittedDirs,
       webAccessKey:
           services.any((s) => s.onWeb) ? await ensureWebAccessKey(dir) : null,
+      profile: profile == null
+          ? null
+          : ProfileAgentToml(
+              flavor: profile!.launcher.flavor,
+              profileId: profile!.profile.id,
+              dataDir: p.join(dir.path, 'transfers'),
+              workerThreads: profile!.workerThreads,
+              idleShutdownSeconds: profile!.idleShutdownSeconds,
+            ),
     );
     final toml = await idrTimed('config_write', () => writer.writeTo(dir));
     _configPath = toml.path;
+
+    if (profile != null) {
+      await idrTimed('agent_ensure', _ensureProfileAgent);
+      return;
+    }
 
     if (_process == null) {
       _process = ProcessManager();
@@ -250,25 +279,142 @@ class AgentRuntime {
   /// re-registers with Presence on its own; restarting it would drop every
   /// connected Source.
   Future<void> applyFreshEntitlement(EntitlementToken token) async {
-    if (status == AgentRuntimeStatus.stopped) return;
-    final jwtPath = _jwtPath;
+    // A profile agent may be running for the other app: refresh it anyway.
+    if (profile == null && status == AgentRuntimeStatus.stopped) return;
+    final jwtPath = _jwtPath ?? (profile == null ? null : p.join(configDir().path, 'entitlement.jwt'));
     if (jwtPath == null) return;
-    await File(jwtPath).writeAsString(token.token);
+    final tmp = File('$jwtPath.tmp');
+    await tmp.writeAsString(token.token, flush: true);
+    await tmp.rename(jwtPath);
     idrLog('agent: wrote refreshed entitlement JWT');
   }
 
+  /// Intentional stop. A profile agent stops for every app using it.
   Future<void> stop() async {
+    if (profile != null) {
+      _releasing = true;
+      await profile!.launcher.stop(profile!.profile);
+      await _releaseLease();
+      _setStatus(AgentRuntimeStatus.stopped);
+      return;
+    }
     await _health?.stop();
     _health = null;
     await _process?.stop();
     _setStatus(AgentRuntimeStatus.stopped);
   }
 
+  /// This app is closing: a profile agent keeps running for others (or for
+  /// its idle grace / keep flag). A child agent stops with the app, as today.
   Future<void> dispose() async {
-    await stop();
+    if (profile != null) {
+      _releasing = true;
+      await _releaseLease();
+    } else {
+      await stop();
+    }
     await _logSub?.cancel();
     _logSub = null;
     await _process?.dispose();
     _process = null;
+  }
+
+  // ---- Profile agent ----------------------------------------------------------
+
+  String? get _profileLogDir {
+    final root = defaultLogRoot();
+    return root == null ? null : p.join(root, 'profiles', profile!.profile.id);
+  }
+
+  Future<void> _ensureProfileAgent() async {
+    _releasing = false;
+    await profile!.launcher.start(profile!.profile, logDir: _profileLogDir);
+    if (!await _attach()) _setStatus(AgentRuntimeStatus.stopped);
+  }
+
+  /// Attach to the profile's agent if one is already running (e.g. started by
+  /// `idr start`), so this app shows its state without starting anything.
+  Future<bool> attachIfRunning() async {
+    if (profile == null) return false;
+    if (_lease != null) return true;
+    if (await profile!.launcher.client(profile!.profile).status() == null) return false;
+    _releasing = false;
+    return _attach();
+  }
+
+  Future<bool> _attach() async {
+    if (_lease != null) return true;
+    final lease = await profile!.launcher.client(profile!.profile).attach();
+    if (lease == null) return false;
+    _lease = lease;
+    var stopping = false;
+    _leaseSub = lease.events.listen(
+      (e) {
+        if (e['event'] == 'stopping') stopping = true;
+      },
+      onDone: () => _onLeaseEnded(intentional: stopping),
+    );
+    _setStatus(AgentRuntimeStatus.running);
+    return true;
+  }
+
+  Future<void> _releaseLease() async {
+    final lease = _lease;
+    _lease = null;
+    await _leaseSub?.cancel();
+    _leaseSub = null;
+    await lease?.release();
+  }
+
+  /// The connection ended. After `stopping` (the other app stopped it, or
+  /// this one did), that's intentional: never restart. Otherwise it crashed.
+  void _onLeaseEnded({required bool intentional}) {
+    _lease = null;
+    _leaseSub = null;
+    if (_releasing) return;
+    if (intentional) {
+      _setStatus(AgentRuntimeStatus.stopped);
+      return;
+    }
+    idrEvent('agent.lease.lost', errorType: 'agent_exited');
+    _setStatus(AgentRuntimeStatus.reconnecting);
+    unawaited(_restartAfterCrash());
+  }
+
+  /// Restart rule (ADR-0020): only while the registry still says `running`
+  /// (re-read under `agent.lock`), with backoff, at most
+  /// `maxAgentRestarts` times in ten minutes.
+  Future<void> _restartAfterCrash() async {
+    final now = DateTime.now();
+    _crashes
+      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 10))
+      ..add(now);
+    final b = profile!;
+    if (_crashes.length > config.maxAgentRestarts) {
+      idrEvent('agent.restart.budget_exceeded', attrs: {'restarts': _crashes.length, 'exit_code': -1}, errorType: 'restart_budget_exceeded');
+      await b.launcher.registry.setDesired(b.profile.id, desired: 'stopped');
+      _setStatus(AgentRuntimeStatus.stopped);
+      onAttention?.call(const IdrTargetAttention(
+        code: IdrTargetErrorCode.agentCrashBudgetExceeded,
+        message: IdrTargetMessages.agentCrashBudgetExceeded,
+      ));
+      return;
+    }
+    final n = _crashes.length - 1;
+    var delay = config.agentRestartInitialDelay * (1 << (n < 10 ? n : 10));
+    if (delay > config.agentRestartMaxDelay) delay = config.agentRestartMaxDelay;
+    idrEvent('agent.restart.scheduled', attrs: {'attempt': _crashes.length, 'delay_ms': delay.inMilliseconds, 'exit_code': -1});
+    await Future<void>.delayed(delay);
+    if (_releasing) return;
+    try {
+      final s = await b.launcher.restartIfDesired(b.profile, logDir: _profileLogDir);
+      if (s == null || !await _attach()) _setStatus(AgentRuntimeStatus.stopped);
+    } catch (e) {
+      _setStatus(AgentRuntimeStatus.stopped);
+      onAttention?.call(IdrTargetAttention(
+        code: IdrTargetErrorCode.agentCrashBudgetExceeded,
+        message: '$e',
+      ));
+    }
   }
 }

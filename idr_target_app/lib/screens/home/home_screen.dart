@@ -119,6 +119,7 @@ class _HomeScreenState extends State<HomeScreen> {
       child: IdrDashboard(
         title: 'Target',
         tag: plan?.title ?? 'Desktop',
+        barTrailing: const ProfileSwitcher(),
         navTitle: reg?.hostLabel ?? 'This machine',
         navSubtitle: s?.email,
         nav: [

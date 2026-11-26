@@ -11,6 +11,9 @@ import 'transfer/target_transfers.dart';
 import 'package:two_key_dart_sdk/two_key_headless.dart';
 
 import 'agent/agent_runtime.dart';
+import 'profiles/agent_control.dart' show profileAgentName;
+import 'profiles/agent_launcher.dart';
+import 'profiles/profile_registry.dart' show ProfileException;
 import 'auth/auth.dart';
 import 'auth/auth_manager.dart';
 import 'auth/user_state.dart';
@@ -60,6 +63,7 @@ class IdrTarget {
     List<IdrServiceEntry>? services,
     http.Client? httpClient,
     BillingCommerceClient? billingCommerce,
+    this.profile,
   })  : _store = store ?? SessionStore(),
         _crypto = crypto,
         _openUrl = openUrl ?? LoopbackAuthSessionLauncher.openSystemBrowser {
@@ -138,6 +142,7 @@ class IdrTarget {
     );
     _agent = AgentRuntime(
       config: config,
+      profile: profile,
       configDir: () => configDir,
       // Enterprise Targets serve only Presence-verified Sources, per zone policy.
       requireSourcePolicy: () => _dpPackage == 'enterprise',
@@ -153,7 +158,13 @@ class IdrTarget {
           case AgentRuntimeStatus.reconnecting:
             _setStatus(IdrTargetStatus.reconnecting);
           case AgentRuntimeStatus.stopped:
-            break;
+            // A shared profile agent stopped by the other app (or idle).
+            if (profile != null &&
+                (_status == IdrTargetStatus.running ||
+                    _status == IdrTargetStatus.reconnecting ||
+                    _status == IdrTargetStatus.starting)) {
+              _setStatus(IdrTargetStatus.stopped);
+            }
         }
         _publishState();
       },
@@ -162,6 +173,16 @@ class IdrTarget {
   }
 
   final IdrTargetConfig config;
+
+  /// Set: this Target is one profile (ADR-0020). Its folder holds everything,
+  /// and its agent runs on its own, shared with the other app: closing this
+  /// app releases it instead of stopping it. Pass the profile's store too
+  /// ([SessionStore.forProfileDir]).
+  final AgentProfileBinding? profile;
+
+  /// Holds `refresh.lock`: only one app refreshes a profile's token.
+  RandomAccessFile? _refreshHold;
+  Timer? _refreshRetry;
   final SessionStore _store;
   late final http.Client _apiHttp;
   late final bool _ownsApiHttp;
@@ -465,9 +486,13 @@ class IdrTarget {
     agentBinaryPath: config.agentBinaryPath,
     configPath: p.join(configDir.path, 'target.local.toml'),
     dataDir: p.join(configDir.path, 'transfers'),
+    agent: profile == null
+        ? 'target-agent'
+        : profileAgentName(profile!.launcher.flavor, profile!.profile.id),
   );
 
   Directory get configDir {
+    if (profile != null) return Directory(profile!.profile.dir);
     if (config.configDirectory != null) {
       return Directory(config.configDirectory!);
     }
@@ -651,6 +676,8 @@ class IdrTarget {
         await _tryPullEnrollment(pull);
       }
       if (!launchAgent) {
+        // A profile agent another app started: show its real state.
+        if (profile != null && await _agent.attachIfRunning()) return;
         _setStatus(IdrTargetStatus.stopped);
         return;
       }
@@ -785,6 +812,7 @@ class IdrTarget {
     _setStatus(IdrTargetStatus.authenticating);
     try {
       _authSession = await _auth.signInWithGoogle();
+      await _bindProfileAccount(_authSession!);
       await hydrateSubscription();
       if (_authSession == null) return;
       _setStatus(IdrTargetStatus.registering);
@@ -806,6 +834,20 @@ class IdrTarget {
         fallbackCode: IdrTargetErrorCode.authRequired,
         context: 'sign-in',
       ));
+    }
+  }
+
+  /// A profile belongs to one account (ADR-0020 §6): a sign-in as someone
+  /// else is undone, so its keys and registration never pass to them.
+  Future<void> _bindProfileAccount(IdrAuthSession s) async {
+    final b = profile;
+    if (b == null) return;
+    try {
+      await b.launcher.registry.bindAccount(b.profile.id, userId: s.userId, email: s.email);
+    } on ProfileException catch (e) {
+      await _auth.signOut();
+      _authSession = null;
+      throw IdrTargetException(code: IdrTargetErrorCode.authInvalid, message: e.message);
     }
   }
 
@@ -1308,13 +1350,25 @@ class IdrTarget {
       return;
     }
 
-    _entitlement.startRefresher(
-      credential: credential,
-      privatePem: machine.privatePem,
-      targetIdentityB64url: targetId.publicB64url,
-      sessionCookie: session.sessionCookie,
-      onRefreshed: _agent.applyFreshEntitlement,
-    );
+    void startRefresher() => _entitlement.startRefresher(
+          credential: credential,
+          privatePem: machine.privatePem,
+          targetIdentityB64url: targetId.publicB64url,
+          sessionCookie: session.sessionCookie,
+          onRefreshed: _agent.applyFreshEntitlement,
+        );
+    _refreshRetry?.cancel();
+    if (await _holdRefresh()) {
+      startRefresher();
+    } else {
+      // The other app refreshes this profile; take over if it goes away.
+      _refreshRetry = Timer.periodic(const Duration(seconds: 60), (t) async {
+        if (await _holdRefresh()) {
+          t.cancel();
+          startRefresher();
+        }
+      });
+    }
 
     await idrTimed('tls', ensureTls);
     idrEvent('target.agent.launching');
@@ -1380,7 +1434,8 @@ class IdrTarget {
       return;
     }
     // The GUI and `idr` share this Target: only one of them runs its agent.
-    if (await agentRunningElsewhere()) {
+    // (A profile agent is shared instead: its launcher attaches to it.)
+    if (profile == null && await agentRunningElsewhere()) {
       idrLog('startAgent: stop — target-agent already running (GUI or idr)');
       _setAttention(const IdrTargetAttention(
         code: IdrTargetErrorCode.agentAlreadyRunning,
@@ -1405,6 +1460,11 @@ class IdrTarget {
     );
     idrLog('startAgent: agent status=${_agent.status}');
   }
+
+  /// Profile mode: show this profile's agent when the other app starts it
+  /// after we did (no-op while attached). False when none runs.
+  Future<bool> attachAgent() async =>
+      profile != null && _registrationState != null && await _agent.attachIfRunning();
 
   /// Whether a target-agent this SDK did not start (e.g. `idr start` while the
   /// GUI is open) already answers on its local IPC. False while ours runs.
@@ -1515,16 +1575,52 @@ class IdrTarget {
     }
   }
 
+  /// Stop serving. A profile agent stops for every app using it (an
+  /// intentional stop: nobody restarts it).
   Future<void> stop() async {
     await _agent.stop();
     _entitlement.stop();
+    await _releaseRefresh();
     _agentStatus = AgentRuntimeStatus.stopped;
     _setStatus(IdrTargetStatus.stopped);
   }
 
+  /// Non-blocking: true if this app now refreshes the profile's token.
+  Future<bool> _holdRefresh() async {
+    if (profile == null || _refreshHold != null) return true;
+    final raf = await File(p.join(profile!.profile.dir, 'refresh.lock')).open(mode: FileMode.append);
+    try {
+      await raf.lock(FileLock.exclusive, 0, 1);
+      _refreshHold = raf;
+      return true;
+    } on FileSystemException {
+      await raf.close();
+      return false;
+    }
+  }
+
+  Future<void> _releaseRefresh() async {
+    _refreshRetry?.cancel();
+    _refreshRetry = null;
+    final raf = _refreshHold;
+    _refreshHold = null;
+    try {
+      await raf?.unlock(0, 1);
+    } catch (_) {}
+    await raf?.close();
+  }
+
+  /// Release this app's hold. A profile agent keeps running for the other
+  /// app (or until its idle grace / keep flag says otherwise); today's child
+  /// agent stops with the app.
   Future<void> dispose() async {
     await transfers.close();
-    await stop();
+    if (profile == null) {
+      await stop();
+    } else {
+      _entitlement.stop();
+      await _releaseRefresh();
+    }
     await _agent.dispose();
     await _authClient.dispose();
     if (_ownsApiHttp) _apiHttp.close();
