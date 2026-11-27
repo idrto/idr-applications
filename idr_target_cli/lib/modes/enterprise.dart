@@ -2,6 +2,8 @@ import 'package:args/command_runner.dart';
 import 'package:idr_cli_core/idr_cli_core.dart';
 import 'package:idr_target/idr_target.dart';
 
+import '../core/ca_backup.dart';
+
 import '../core/billing.dart';
 import '../core/devices.dart';
 import '../core/target.dart';
@@ -402,6 +404,7 @@ class _Setup extends Command<int> {
       }
       // Only an enterprise-package root can issue zone authorities.
       await target.ensureAdminCa(package: 'enterprise');
+      await requireLocalRootCa(target);
       ui.info(
         'This machine is an Enterprise admin '
         '(${argResults!['ca']} CA) for ${org.name}.',

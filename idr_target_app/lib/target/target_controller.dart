@@ -25,6 +25,7 @@ String describeError(Object e) {
   if (e is CustomDomainException) return e.message;
   if (e is StateError) return e.message;
   if (e is ArgumentError) return '${e.message}';
+  if (e is CaBackupException) return caBackupMessage(e);
   return '$e';
 }
 
@@ -87,6 +88,9 @@ class TargetController extends ChangeNotifier {
   String? machineTenant;
   bool _adminCaReady = false;
 
+  /// This admin machine holds its root CA (or setup is past that point).
+  bool get adminCaReady => _adminCaReady;
+
   /// A target-agent this app did not start (`idr start`) is serving.
   bool agentElsewhere = false;
 
@@ -108,9 +112,9 @@ class TargetController extends ChangeNotifier {
   bool get ownsAgent => state.agent != AgentRuntimeStatus.stopped;
 
   /// Setup is complete when the paid plan is active and, for admin machines,
-  /// the local CA exists (the CLI creates it right after billing passes).
+  /// the local CA exists. Checked before registration, which needs the CA.
   bool get setupPending =>
-      state.readyStep is Ready && isAdminMachine && !_adminCaReady;
+      covered && ((isAdminMachine && !_adminCaReady) || showBackupStep);
 
   // --- Lifecycle -------------------------------------------------------------
 
@@ -196,6 +200,7 @@ class TargetController extends ChangeNotifier {
     ];
     machineTenant = p?['machineTenant'] as String?;
     _adminCaReady = (await store.readJson(_setupKey))?['adminCa'] == true;
+    if (session != null) unawaited(checkCaState());
   }
 
   /// Runs [body] once at a time; any failure lands in [error].
@@ -226,8 +231,11 @@ class TargetController extends ChangeNotifier {
   /// Completes when [dispose] has released the agent (a switch waits for it).
   Future<void> closed = Future<void>.value();
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_sub?.cancel());
     unawaited(_storeWatch?.cancel());
     _storeChanged?.cancel();
@@ -486,7 +494,7 @@ class TargetController extends ChangeNotifier {
   }
 
   /// After billing passes: the CLI finishes setup by creating the admin CA.
-  Future<void> finishSetup() async {
+  Future<void> finishSetup({bool generateCa = false}) async {
     final p = plan;
     if (p == null || !covered || user.accountPath == null) return;
     if (p == IdrBusinessPlan.enterprise) {
@@ -496,15 +504,111 @@ class TargetController extends ChangeNotifier {
       );
     }
     if (isAdminMachine && !_adminCaReady) {
-      await target.ensureAdminCa(
-        package: p == IdrBusinessPlan.enterprise ? 'enterprise' : null,
-      );
-      _adminCaReady = true;
-      await store.writeJson(_setupKey, {'adminCa': true});
+      // The root key is made only from the Generate Root Key page, after the
+      // user has seen the backup warning, and never when the account already
+      // has a root on another machine (that one is restored instead).
+      if (await target.holdsRootCa()) {
+        await _adminCaDone(); // made earlier, e.g. by `idr`
+      } else if (!generateCa) {
+        await checkCaState();
+        return;
+      }
+      if (!_adminCaReady) {
+        await target.ensureAdminCa(
+          package: p == IdrBusinessPlan.enterprise ? 'enterprise' : null,
+        );
+      }
+      if (!await target.holdsRootCa()) {
+        // The server already had a root: kickstart stored nothing here.
+        caRecovery = true;
+        notifyListeners();
+        return;
+      }
+      if (!_adminCaReady) {
+        await _adminCaDone();
+        showBackupStep = true;
+      }
     }
     await target.markOnboardingDone();
+    await checkCaState();
+  }
+
+  Future<void> _adminCaDone() async {
+    _adminCaReady = true;
+    await store.writeJson(_setupKey, {'adminCa': true});
+  }
+
+  // --- CA backup and recovery (ADR-0021) --------------------------------------
+
+  /// The account has a root CA elsewhere and none here: offer import.
+  bool caRecovery = false;
+
+  /// A CA key on this machine was never exported.
+  bool caBackupDue = false;
+
+  /// This machine holds a root or zone CA key.
+  bool holdsCa = false;
+
+  /// Right after generating the root key: show the export step once.
+  bool showBackupStep = false;
+
+  Future<void> checkCaState() async {
+    try {
+      holdsCa = await target.holdsCa();
+      caBackupDue = await target.needsCaBackup();
+      caRecovery =
+          isAdminMachine && !_adminCaReady && await target.needsCaRecovery();
+    } catch (_) {
+      // Offline: keep the last known state.
+    }
+    // Runs unawaited from boot: the controller may be gone (profile switch).
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> generateRootKey() =>
+      run('Generating root key', () => finishSetup(generateCa: true));
+
+  /// Write an encrypted backup. Returns true when written.
+  Future<bool> exportCaBackup(String path, String password) async =>
+      await run('Encrypting backup', () async {
+        await target.exportCaBackup(path: path, password: password);
+        showBackupStep = false;
+        await checkCaState();
+        return true;
+      }) ??
+      false;
+
+  /// Plaintext header of a backup file, or null with [error] set.
+  Future<CaBackupHeader?> inspectCaBackup(String path) =>
+      run('Reading backup', () => target.inspectCaBackup(path));
+
+  /// Validate and restore a backup. A restored root finishes admin setup.
+  Future<bool> restoreCaBackup(String path, String password) async =>
+      await run('Verifying and restoring backup', () async {
+        final h = await target.restoreCaBackup(path: path, password: password);
+        if (h.hasRoot) {
+          await _adminCaDone();
+          caRecovery = false;
+          await target.markOnboardingDone();
+        }
+        await checkCaState();
+        return true;
+      }) ??
+      false;
+
+  void skipBackupStep() {
+    showBackupStep = false;
     notifyListeners();
   }
+
+  /// No backup of the root: use this machine as a Target that the admin
+  /// machine approves, instead of the admin.
+  Future<void> continueAsTarget() => run('Switching to Target', () async {
+        await target.saveAccountPath('joinTarget');
+        await target.saveEnterpriseUiFlags(entityRole: 'enrollTarget');
+        caRecovery = false;
+        await finishSetup();
+      });
 
   /// Gate hook: resume setup after the app restarted mid-way or billing passed.
   Future<void> resumeSetup() => run('Finishing setup', finishSetup);

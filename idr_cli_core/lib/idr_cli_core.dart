@@ -258,6 +258,25 @@ class Ui {
     }
   }
 
+  /// Hidden input (passwords). Only from a terminal: never from argv or the
+  /// environment, where it would end up in shell history or process lists.
+  String secret(String label, {String? Function(String value)? validate}) {
+    if (!interactive) {
+      throw CliError(
+        CliExit.usage,
+        '$label needs an interactive terminal.',
+        hint: 'Passwords are never read from arguments or the environment.',
+        code: 'MISSING_ARGUMENT',
+      );
+    }
+    while (true) {
+      final answer = _logger.prompt('$label:', hidden: true);
+      final problem = validate?.call(answer);
+      if (problem == null) return answer;
+      warn(problem);
+    }
+  }
+
   /// Yes/no question; [defaultValue] when prompts are off.
   bool confirm(String question, {bool defaultValue = false}) => interactive
       ? _logger.confirm(question, defaultValue: defaultValue)

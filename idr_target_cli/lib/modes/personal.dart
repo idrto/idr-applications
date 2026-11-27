@@ -2,6 +2,8 @@ import 'package:args/command_runner.dart';
 import 'package:idr_cli_core/idr_cli_core.dart';
 import 'package:idr_target/idr_target.dart';
 
+import '../core/ca_backup.dart';
+
 import '../core/billing.dart';
 import '../core/devices.dart';
 import '../core/target.dart';
@@ -86,6 +88,7 @@ class _Setup extends Command<int> {
 
         if (admin) {
           await target.ensureAdminCa();
+          await requireLocalRootCa(target);
           ui.info(
             'This machine is the Personal admin for ${target.session!.email}.',
           );

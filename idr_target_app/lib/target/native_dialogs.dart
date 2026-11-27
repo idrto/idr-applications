@@ -17,6 +17,44 @@ class NativeDialogs {
   static List<String>? pickFiles({String title = 'Choose files'}) =>
       _pick(title: title, options: FOS_ALLOWMULTISELECT);
 
+  /// A path to save to (Windows Save As), or null when cancelled.
+  static String? saveFile({
+    String title = 'Save as',
+    required String fileName,
+    String? extension,
+  }) {
+    if (!available) return null;
+    CoInitializeEx(COINIT_APARTMENTTHREADED);
+    final dialog = createInstance<IFileSaveDialog>(FileSaveDialog);
+    final titleW = title.toPcwstr();
+    final nameW = fileName.toPcwstr();
+    final extW = (extension ?? '').toPcwstr();
+    try {
+      dialog.setOptions(FILEOPENDIALOGOPTIONS(dialog.getOptions() | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT));
+      dialog.setTitle(titleW);
+      dialog.setFileName(nameW);
+      if (extension != null) dialog.setDefaultExtension(extW);
+      try {
+        dialog.show(null);
+      } on WindowsException catch (e) {
+        if ((e.hr & 0xFFFFFFFF) == _cancelled) return null;
+        rethrow;
+      }
+      final item = dialog.getResult();
+      if (item == null) return null;
+      final name = item.getDisplayName(SIGDN_FILESYSPATH);
+      final path = name.toDartString();
+      CoTaskMemFree(name);
+      item.release();
+      return path;
+    } finally {
+      dialog.release();
+      free(titleW);
+      free(nameW);
+      free(extW);
+    }
+  }
+
   /// Create the dialog, apply [options] as [_pick] does, read them back and
   /// release it, without showing anything (checks the COM wiring).
   @visibleForTesting

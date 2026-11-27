@@ -2,6 +2,7 @@ import 'package:idr_cli_core/idr_cli_core.dart';
 import 'package:idr_target/idr_target.dart';
 
 import 'core/billing.dart';
+import 'core/ca_backup.dart';
 import 'core/commands.dart';
 import 'core/doctor.dart';
 import 'core/profiles.dart';
@@ -40,6 +41,7 @@ Future<int> runIdrtCli(List<String> args) => (CliRunner(
           ..addCommand(BillingCommand())
           ..addCommand(SubscribeCommand())
           ..addCommand(TransferCommand())
+          ..addCommand(CaCommand())
           ..addCommand(DoctorCommand())
           ..addCommand(DiagCommand(program: 'idr', version: idrtVersion))
           // Modes

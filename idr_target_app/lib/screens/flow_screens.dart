@@ -4,6 +4,7 @@ import 'package:idr_target/idr_target.dart';
 import '../target/target_controller.dart';
 import '../ui/index.dart';
 import '../widgets/common.dart';
+import 'ca_backup_screens.dart';
 
 const _steps = ['Sign in', 'Mode', 'Billing', 'Register'];
 
@@ -439,6 +440,16 @@ class _FinishSetupScreenState extends State<FinishSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    if (c.isAdminMachine && (!c.adminCaReady || c.showBackupStep)) {
+      return FlowScaffold(
+        controller: c,
+        title: 'Root admin device',
+        subtitle: 'Set up the key that approves your devices.',
+        steps: _steps,
+        step: 2,
+        child: CaSetupPage(controller: c),
+      );
+    }
     return FlowScaffold(
       controller: c,
       title: 'Setting up this machine',

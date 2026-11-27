@@ -39,6 +39,8 @@ export 'src/agent/toml_writer.dart' show ProfileAgentToml;
 export 'src/plan/role_availability.dart';
 export 'src/registration/custom_domain_client.dart'
     show AcmeDomainStatus, CustomDomain, CustomDomainException;
+export 'src/registration/ca_backup_manager.dart'
+    show CaBackupException, CaBackupHeader, caBackupMessage;
 export 'src/registration/enrollment_models.dart';
 export 'src/registration/registration.dart';
 export 'src/services/exposable_services.dart';

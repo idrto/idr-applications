@@ -271,9 +271,9 @@ class _Gate extends StatelessWidget {
       SignInRequired() => SignInScreen(controller: c),
       PlanRequired() || RoleRequired() => ModeScreen(controller: c),
       BillingRequired() => BillingScreen(controller: c),
+      _ when c.setupPending => FinishSetupScreen(controller: c),
       EnterpriseSetupRequired() => FinishSetupScreen(controller: c),
       RegistrationRequired() => RegisterScreen(controller: c),
-      Ready() when c.setupPending => FinishSetupScreen(controller: c),
       Ready() => HomeScreen(controller: c),
     };
   }

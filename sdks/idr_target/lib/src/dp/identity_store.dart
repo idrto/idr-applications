@@ -173,6 +173,22 @@ class DpIdentityStore extends MachineIdentityStore {
     if (all.remove(zone) != null) await store.writeJson(_zoneCasKey, all);
   }
 
+  static const _caBackupKey = 'dp.ca_backup_state';
+
+  /// CA SKIs with an exported backup: `{ski: exportedAt}`. Not secret.
+  Future<Map<String, String>> loadCaBackupState() async => {
+        for (final e in ((await store.readJson(_caBackupKey)) ?? const {}).entries)
+          if (e.value is String) e.key: e.value as String,
+      };
+
+  Future<void> markCaBackedUp(Iterable<String> skis) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await store.writeJson(_caBackupKey, {
+      ...await loadCaBackupState(),
+      for (final s in skis) s: now,
+    });
+  }
+
   Future<Ed25519KeyMaterial> ensureTargetIdentity(IdrCrypto crypto) async {
     final raw = await store.readJson(_targetIdentityKey);
     if (raw != null && (raw['private_pem'] as String?)?.isNotEmpty == true) {

@@ -8,6 +8,7 @@ import '../../target/target_controller.dart';
 import '../../target/target_env.dart';
 import '../../ui/index.dart';
 import '../../widgets/common.dart';
+import '../ca_backup_screens.dart';
 import '../flow_screens.dart';
 import 'approvals_section.dart';
 import 'report_issue_card.dart';
@@ -109,6 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'organization' => OrganizationSection(controller: c),
       'billing' => BillingSection(controller: c),
       'diagnostics' => const DiagnosticsSection(),
+      'ca-backup' => CaBackupSection(controller: c),
       _ => OverviewSection(
         controller: c,
         onGoto: (id) => setState(() => _section = id),
@@ -124,9 +126,17 @@ class _HomeScreenState extends State<HomeScreen> {
         navSubtitle: s?.email,
         nav: [
           IdrDashGroup('Target', items),
-          const IdrDashGroup('Account', [
-            IdrDashItem('billing', 'Billing', Icons.credit_card_outlined),
-            IdrDashItem(
+          IdrDashGroup('Account', [
+            const IdrDashItem('billing', 'Billing', Icons.credit_card_outlined),
+            // Service Provider machines hold no CA (ADR-0021).
+            if (c.holdsCa || plan != IdrBusinessPlan.serviceProvider)
+              IdrDashItem(
+                'ca-backup',
+                'CA backup',
+                Icons.key_outlined,
+                badge: c.caBackupDue ? 1 : 0,
+              ),
+            const IdrDashItem(
               'diagnostics',
               'Diagnostics',
               Icons.monitor_heart_outlined,
@@ -151,6 +161,21 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ErrorBanner(controller: c),
+            if (c.caBackupDue && _section != 'ca-backup') ...[
+              IdrAlert(
+                tone: IdrTone.warning,
+                title: 'Your CA key has no backup',
+                message:
+                    'If this device is lost, the key cannot be recovered. '
+                    'Export an encrypted backup now.',
+                actions: IdrButton(
+                  label: 'Back up now',
+                  size: IdrButtonSize.sm,
+                  onPressed: () => setState(() => _section = 'ca-backup'),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             body,
           ],
         ),

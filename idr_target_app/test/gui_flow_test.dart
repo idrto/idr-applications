@@ -36,6 +36,7 @@ Future<TargetController> _controller({
   bool signedIn = false,
   TargetUserState? user,
   bool covered = false,
+  bool rootElsewhere = false,
 }) async {
   final store = SessionStore(storage: _MemoryStorage(), prefix: 't');
   if (signedIn) {
@@ -50,6 +51,9 @@ Future<TargetController> _controller({
           for (final p in providers) {'id': p, 'enabled': true},
         ],
       });
+    }
+    if (req.url.path == '/api/auth/delegate-permissions/entity') {
+      return _json({'exists': rootElsewhere});
     }
     if (req.url.path == '/api/v1/subscriptions') {
       return _json({
@@ -84,6 +88,20 @@ Future<void> _pumpApp(WidgetTester tester, TargetController c) async {
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(TargetApp(controller: c));
   await tester.pumpAndSettle();
+}
+
+/// The setup page starts real async work (resumeSetup) and shows spinners,
+/// so it never settles: let the work finish outside fake time, then pump.
+Future<void> _pumpSetup(WidgetTester tester, TargetController c) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 800));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(TargetApp(controller: c));
+  for (var i = 0; i < 20 && c.busy; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump();
+  }
+  await tester.runAsync(c.checkCaState);
+  await tester.pump();
 }
 
 void main() {
@@ -159,6 +177,53 @@ void main() {
     expect(t.widget<IdrButton>(register).onPressed, isNotNull);
     expect(TargetController.hostProblem('Bad Name'), isNotNull);
     expect(TargetController.hostProblem('laptop'), isNull);
+  });
+
+  // ADR-0021: the root key is made only from this page, before registration.
+  testWidgets('paid admin without a CA sees Generate Root Key, not register', (
+    t,
+  ) async {
+    final c = (await t.runAsync(
+      () => _controller(
+        signedIn: true,
+        covered: true,
+        user: const TargetUserState(
+          planCode: 'idr_personal_bundle',
+          accountPath: 'rootAdmin',
+        ),
+      ),
+    ))!;
+    await t.runAsync(c.boot);
+    await _pumpSetup(t, c);
+
+    expect(find.text('Register this machine'), findsNothing);
+    expect(find.widgetWithText(IdrButton, 'Generate Root Key'), findsOneWidget);
+    expect(find.text('Backup required'), findsOneWidget);
+    // Software keys: never claim TPM / Secure Enclave.
+    expect(find.textContaining('Secure Enclave'), findsNothing);
+    expect(find.textContaining('TPM'), findsNothing);
+  });
+
+  testWidgets('admin whose root lives elsewhere is offered Import CA Backup', (
+    t,
+  ) async {
+    final c = (await t.runAsync(
+      () => _controller(
+        signedIn: true,
+        covered: true,
+        rootElsewhere: true,
+        user: const TargetUserState(
+          planCode: 'idr_personal_bundle',
+          accountPath: 'rootAdmin',
+        ),
+      ),
+    ))!;
+    await t.runAsync(c.boot);
+    await _pumpSetup(t, c);
+
+    expect(c.caRecovery, isTrue);
+    expect(find.widgetWithText(IdrButton, 'Import CA Backup'), findsOneWidget);
+    expect(find.widgetWithText(IdrButton, 'Generate Root Key'), findsNothing);
   });
 
   testWidgets('services: add, reject duplicate, toggle and remove', (t) async {

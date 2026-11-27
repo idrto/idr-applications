@@ -88,6 +88,7 @@ class IdrTargetConfig {
     this.agentRestartMaxDelay = const Duration(seconds: 30),
     this.fileTransfer = const IdrFileTransferConfig(),
     this.nativeSignIn = true,
+    this.platformKeySki,
   })  : controlPlaneUrl = controlPlaneUrl ??
             apiBaseUrl ??
             billingBaseUrl ??
@@ -140,6 +141,11 @@ class IdrTargetConfig {
 
   /// File transfer with verified Sources.
   final IdrFileTransferConfig fileTransfer;
+
+  /// Pinned IDR platform (Host cosign) key: RFC 7638 thumbprint of the
+  /// billing `PLATFORM_COSIGN_JWK` public key. CA backup restore trusts only
+  /// this key (ADR-0021). Null: refused unless [insecureDev].
+  final String? platformKeySki;
 
   String get controlPlaneBase =>
       controlPlaneUrl.toString().replaceAll(RegExp(r'/$'), '');

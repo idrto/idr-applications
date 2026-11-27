@@ -312,6 +312,24 @@ class EnrollClient {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  /// CA recovery evidence (ADR-0021), returned as the raw JSON body: it goes
+  /// to Rust untouched.
+  Future<String> caRecoveryEvidence({required IdrAuthSession session}) async {
+    final res = await _http.get(
+      Uri.parse('$_base/api/auth/delegate-permissions/ca-recovery-evidence'),
+      headers: _headers(session),
+    );
+    if (res.statusCode == 404) {
+      throw StateError('CA recovery needs a newer IDR server.');
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw StateError(
+        httpFailure('ca-recovery-evidence', res.statusCode, res.body),
+      );
+    }
+    return res.body;
+  }
+
   /// Give [email] a role in [zone] (`admin`, `member`, `none`; null = admin
   /// when the zone has none yet, else member).
   Future<Map<String, dynamic>> setZoneRole({

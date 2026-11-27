@@ -11,6 +11,8 @@ import 'transfer/target_transfers.dart';
 import 'package:two_key_dart_sdk/two_key_headless.dart';
 
 import 'agent/agent_runtime.dart';
+import 'package:idr_dp_ffi/idr_dp_ffi.dart' show IdrCaBackupNative;
+import 'registration/ca_backup_manager.dart';
 import 'profiles/agent_control.dart' show profileAgentName;
 import 'profiles/agent_launcher.dart';
 import 'profiles/profile_registry.dart' show ProfileException;
@@ -104,6 +106,13 @@ class IdrTarget {
       identity: _identity,
       requireCrypto: _requireCrypto,
     );
+    _caBackup = CaBackupManager(
+      enroll: _enrollClient,
+      identity: _identity,
+      requireNative: _requireCaBackupNative,
+      pinnedPlatformSki: config.platformKeySki,
+      allowUnpinned: config.insecureDev,
+    );
     _registration = RegistrationManager(
       client: _registrationClient,
       enroll: _enrollClient,
@@ -195,6 +204,7 @@ class IdrTarget {
   late final AuthManager _auth;
   late final RegistrationManager _registration;
   late final EnrollmentManager _enrollment;
+  late final CaBackupManager _caBackup;
   late final EntitlementManager _entitlement;
   late final BillingCommerceClient _commerce;
   late final ServicesManager _services;
@@ -957,6 +967,84 @@ class IdrTarget {
       ensureEmailEntity: _registrationClient.ensureEmailEntity,
       package: package ?? _dpPackage,
     );
+  }
+
+  // --- CA backup and recovery (ADR-0021) ------------------------------------
+
+  IdrCaBackupNative _requireCaBackupNative() {
+    final Object c = _requireCrypto();
+    if (c is IdrCaBackupNative) return c;
+    throw const IdrTargetException(
+      code: IdrTargetErrorCode.cryptoUnavailable,
+      message: IdrTargetMessages.cryptoUnavailable,
+    );
+  }
+
+  /// This machine holds a root or zone CA key.
+  Future<bool> holdsCa() => _caBackup.holdsCa();
+
+  /// This machine holds the entity root CA key.
+  Future<bool> holdsRootCa() async =>
+      (await _identity.loadAdminCa())?['issuerSki'] is String;
+
+  /// A CA key here has never been exported: show the backup warning.
+  Future<bool> needsCaBackup() => _caBackup.needsBackup();
+
+  /// The account already has a root CA on another machine and this one has
+  /// none: offer Import CA Backup instead of generating a new root.
+  Future<bool> needsCaRecovery() async =>
+      !await holdsRootCa() && await entityRootExists();
+
+  /// Write an encrypted backup of this machine's CAs to [path].
+  Future<void> exportCaBackup({
+    required String path,
+    required String password,
+  }) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    final root = await _identity.loadAdminCa();
+    await _caBackup.exportTo(
+      File(path),
+      entityId: root?['entityId'] as String? ??
+          _registrationState?.entityId ??
+          session.email,
+      package: root?['package'] as String? ??
+          (root == null ? 'enterprise' : _dpPackage),
+      password: password,
+    );
+  }
+
+  /// What a backup file holds (no password needed).
+  Future<CaBackupHeader> inspectCaBackup(String path) async =>
+      _caBackup.inspect(await File(path).readAsString());
+
+  /// Validate a backup against the control plane and restore its CAs. A
+  /// restored root makes this the admin machine again.
+  Future<CaBackupHeader> restoreCaBackup({
+    required String path,
+    required String password,
+  }) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    final header = _caBackup.inspect(await File(path).readAsString());
+    final restored = await _caBackup.restoreFrom(
+      File(path),
+      session: session,
+      password: password,
+      // Roots are created for the signed-in email; zone keys are bound to the
+      // org by the server (token), so only roots are checked locally.
+      accountEntityId: header.hasRoot ? session.email : '',
+      package: header.hasRoot ? _dpPackage : 'enterprise',
+    );
+    if (restored.hasRoot) {
+      await saveAccountPath('rootAdmin');
+      await saveEnterpriseUiFlags(
+        entityRole: 'adminCa',
+        caRole: restored.package == 'enterprise' ? 'root' : null,
+      );
+    }
+    _publishState();
+    return restored;
   }
 
   /// Forget this machine's local root CA keys. Dev reset only: the server
