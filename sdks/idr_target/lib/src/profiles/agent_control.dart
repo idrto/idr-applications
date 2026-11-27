@@ -33,6 +33,18 @@ class AgentStatus {
   /// Connected to at least one Presence server.
   bool get presenceConnected =>
       (raw['presence'] as List? ?? const []).any((e) => (e as Map)['connected'] == true);
+
+  /// Relay tunnel streams open now (browser traffic, ACME challenges).
+  int get relayStreamsActive => raw['relay_streams_active'] as int? ?? 0;
+
+  /// A Let's Encrypt order is running.
+  bool get acmeInProgress => raw['acme_in_progress'] as bool? ?? false;
+
+  /// Presence recently replaced this agent's registration with another
+  /// registration of the same host: a second agent with this identity runs
+  /// somewhere (ADR-0020). Older agents never report it.
+  bool get presenceSuperseded =>
+      (raw['presence'] as List? ?? const []).any((e) => (e as Map)['superseded'] == true);
 }
 
 /// Why the agent's answer can't be used.

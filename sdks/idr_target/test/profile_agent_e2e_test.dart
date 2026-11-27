@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:idr_target/src/profiles/agent_launcher.dart';
+import 'package:idr_target/src/profiles/legacy_agent.dart';
 import 'package:idr_target/src/profiles/profile_registry.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -20,6 +21,9 @@ void main() {
   late ProfileRegistry reg;
   late ProfileAgentLauncher launcher;
 
+  /// Agents a test started itself (not through the launcher).
+  final spawned = <Process>[];
+
   String esc(String s) => s.replaceAll(r'\', r'\\');
 
   Future<TargetProfile> profile(String label, {int idle = 60}) async {
@@ -31,6 +35,33 @@ void main() {
       '[ipc]\nflavor = "dev"\nprofile_id = "${x.id}"\n',
     );
     return x;
+  }
+
+  String agentToml(String dataDir, {String? profileId}) =>
+      '${File(base!).readAsStringSync()}\n'
+      '[file_transfer]\nenabled = false\ndata_dir = "${esc(dataDir)}"\n\n'
+      '[runtime]\nworker_threads = 2\n\n'
+      '${profileId == null ? '' : '[ipc]\nflavor = "dev"\nprofile_id = "$profileId"\n'}';
+
+  Future<Process> spawnAgent(String dir, String config) async {
+    final proc = await Process.start(bin!, const [],
+        workingDirectory: dir, environment: {...Platform.environment, 'IDR_CONFIG': config});
+    unawaited(proc.stdout.drain<void>());
+    unawaited(proc.stderr.drain<void>());
+    spawned.add(proc);
+    return proc;
+  }
+
+  /// The agent as the pre-profile SDK ran it: no `[ipc]` (old pipe name) and
+  /// a `target-agent.pid` next to its config.
+  Future<Process> startLegacy(Directory dir) async {
+    dir.createSync(recursive: true);
+    final cfg = File(p.join(dir.path, 'target.local.toml'))
+      ..writeAsStringSync(agentToml(p.join(dir.path, 'transfers')));
+    final proc = await spawnAgent(dir.path, cfg.path);
+    File(p.join(dir.path, 'target-agent.pid')).writeAsStringSync('${proc.pid}\n');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    return proc;
   }
 
   Future<void> eventually(Future<bool> Function() ok, {int seconds = 10}) async {
@@ -56,6 +87,10 @@ void main() {
     for (final x in await reg.list()) {
       await launcher.stop(x);
     }
+    for (final proc in spawned) {
+      proc.kill();
+    }
+    spawned.clear();
     try {
       tmp.deleteSync(recursive: true);
     } catch (_) {}
@@ -122,5 +157,47 @@ void main() {
     expect(sy.pid, isNot(sx.pid));
     await launcher.stop(x);
     expect(await launcher.client(y).status(), isNotNull, reason: 'stopping X leaves Y running');
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('agent_status reports serving work and superseded state (A-1, A-7)', () async {
+    final x = await profile('Status');
+    final s = await launcher.start(x);
+    expect(s.raw['relay_streams_active'], 0);
+    expect(s.raw['acme_in_progress'], isFalse);
+    expect([for (final e in s.raw['presence'] as List) (e as Map).containsKey('superseded')], everyElement(isTrue));
+    expect(s.presenceSuperseded, isFalse);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a second agent on the same folder exits 3 even with another pipe name (A-8)', () async {
+    final x = await profile('Folder');
+    final first = await launcher.start(x);
+    final other = File(p.join(x.dir, 'other.toml'))
+      ..writeAsStringSync(agentToml(ProfileAgentLauncher.dataDir(x), profileId: 'other-pipe'));
+    final second = await spawnAgent(x.dir, other.path);
+    expect(await second.exitCode.timeout(const Duration(seconds: 20)), 3);
+    expect((await launcher.client(x).status())?.pid, first.pid, reason: 'the first agent keeps serving');
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('migration waits while a pre-profile agent serves the folder (K-4)', () async {
+    final legacy = await startLegacy(reg.legacyDir);
+    await expectLater(reg.migrate(), throwsA(isA<LegacyAgentRunning>()));
+    expect(reg.file.existsSync(), isFalse, reason: 'nothing adopted while it runs');
+    final old = (await findLegacyAgent(reg.legacyDir))!;
+    expect(old.pid, legacy.pid);
+    expect(await stopLegacyAgent(old), isTrue);
+    expect(File(p.join(reg.legacyDir.path, 'target-agent.pid')).existsSync(), isFalse);
+    expect((await reg.migrate())!.dir, reg.legacyDir.path);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('the migrated profile will not start next to a pre-profile agent (K-4)', () async {
+    reg.legacyDir.createSync(recursive: true);
+    File(p.join(reg.legacyDir.path, 'target.local.toml')).writeAsStringSync('# legacy');
+    final x = (await reg.migrate())!;
+    final legacy = await startLegacy(reg.legacyDir);
+    await expectLater(launcher.start(x), throwsA(isA<LegacyAgentRunning>()));
+    expect(await stopLegacyAgent(LegacyAgent(pid: legacy.pid, dir: x.dir)), isTrue);
+    File(ProfileAgentLauncher.configPath(x))
+        .writeAsStringSync(agentToml(ProfileAgentLauncher.dataDir(x), profileId: x.id));
+    expect((await launcher.start(x)).profileId, x.id, reason: 'starts once the old agent is gone');
   }, skip: skip, timeout: const Timeout(Duration(minutes: 1)));
 }

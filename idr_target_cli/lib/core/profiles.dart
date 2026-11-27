@@ -13,6 +13,7 @@ class ProfilesCommand extends Command<int> {
     addSubcommand(_Use());
     addSubcommand(_Rename());
     addSubcommand(_Remove());
+    addSubcommand(_StopLegacy());
   }
 
   @override
@@ -157,4 +158,36 @@ class _Remove extends Command<int> {
         ui.result({'removed': x.id}, human: () => ui.success('Removed ${x.label}.'));
         return CliExit.ok;
       });
+}
+
+/// The CLI's "Stop it" for a pre-profile agent that blocks migration or the
+/// migrated profile (ADR-0020 Migration). Running it is the user's request;
+/// an interactive terminal still confirms.
+class _StopLegacy extends Command<int> {
+  @override
+  String get name => 'stop-legacy';
+
+  @override
+  String get description => 'Stop a Target agent left running by the previous (pre-profile) version.';
+
+  @override
+  Future<int> run() async {
+    final old = await findLegacyAgent(cliProfiles.registry.legacyDir);
+    if (old == null) {
+      ui.result({'stopped': false}, human: () => ui.info('No older Target agent is running.'));
+      return CliExit.ok;
+    }
+    if (ui.interactive &&
+        !ui.confirm('Stop the older Target agent (process ${old.pid})? It stops serving this machine '
+            'until this version starts it again.')) {
+      return CliExit.ok;
+    }
+    if (!await stopLegacyAgent(old)) {
+      throw CliError(CliExit.failure, 'The older Target agent (process ${old.pid}) did not stop.',
+          hint: 'End it from Task Manager.', code: 'LEGACY_AGENT_RUNNING');
+    }
+    ui.result({'stopped': true, 'pid': old.pid},
+        human: () => ui.success('Stopped the older Target agent (process ${old.pid}).'));
+    return CliExit.ok;
+  }
 }

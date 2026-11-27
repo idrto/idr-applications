@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../auth/session_store.dart' show defaultTargetDirectory, idrTargetStateDirectory;
 import 'file_lock.dart';
+import 'legacy_agent.dart';
 
 /// One account in one role with at most one host registration (ADR-0020).
 ///
@@ -358,6 +359,10 @@ class ProfileRegistry {
   /// `default`, in place. Nothing moves, so no path inside it changes and
   /// nothing can be lost to a half-finished move. Idempotent: a registry that
   /// exists is left alone. Returns the adopted profile, if any.
+  ///
+  /// Throws [LegacyAgentRunning] while an agent from the pre-profile build
+  /// still serves that folder (ADR-0020 Migration step 1): nothing is adopted
+  /// until the user stops it, so two agents never run for one host.
   Future<TargetProfile?> migrate() => _locked(() async {
         if (file.existsSync()) return null;
         final store = File(p.join(legacyDir.path, 'secure', 'auth.json'));
@@ -367,6 +372,8 @@ class ProfileRegistry {
           await _write([]);
           return null;
         }
+        final running = await findLegacyAgent(legacyDir);
+        if (running != null) throw LegacyAgentRunning(running);
         final x = TargetProfile(
           id: newProfileId(),
           label: 'Default',

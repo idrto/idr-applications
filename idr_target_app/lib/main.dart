@@ -235,11 +235,17 @@ class _TargetAppState extends State<TargetApp> {
                 final h = _host!;
                 final c = h.controller;
                 if (c != null) {
-                  return ListenableBuilder(
+                  final gate = ListenableBuilder(
                     listenable: c,
                     builder: (_, _) => _Gate(controller: c),
                   );
+                  if (!h.superseded.contains(c.profile?.id)) return gate;
+                  return Column(children: [
+                    const _SupersededBanner(),
+                    Expanded(child: gate),
+                  ]);
                 }
+                if (h.legacyAgent != null) return _LegacyAgentRunning(host: h);
                 if (h.choice != null) return _PickProfile(host: h);
                 if (h.error != null) {
                   return Scaffold(body: Center(child: Text(h.error!)));
@@ -271,6 +277,74 @@ class _Gate extends StatelessWidget {
       Ready() => HomeScreen(controller: c),
     };
   }
+}
+
+/// Another agent with this host's identity keeps taking its Presence
+/// registration (ADR-0020): this one backs off, so it serves intermittently.
+class _SupersededBanner extends StatelessWidget {
+  const _SupersededBanner();
+
+  @override
+  Widget build(BuildContext context) => const Material(
+        child: MaterialBanner(
+          leading: Icon(Icons.warning_amber_rounded),
+          content: Text(
+            'Another Target agent for this host is running (on this machine or on a '
+            'copy of this profile elsewhere). They keep replacing each other, so this '
+            'one is only reachable part of the time. Stop the other one.',
+          ),
+          actions: [SizedBox.shrink()],
+        ),
+      );
+}
+
+/// The pre-profile agent still serves this profile's folder (ADR-0020
+/// Migration): nothing opens until the user agrees to stop it.
+class _LegacyAgentRunning extends StatelessWidget {
+  const _LegacyAgentRunning({required this.host});
+
+  final ProfileHost host;
+
+  Future<void> _stop(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stop the older Target agent?'),
+        content: const Text(
+          'It stops serving this machine until this version starts it again. '
+          'Active remote sessions through it are disconnected.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Stop it')),
+        ],
+      ),
+    );
+    if (ok == true) await host.stopLegacyAgentAndRetry();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('An older Target agent is running',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 12),
+              Text(
+                'A Target agent from the previous version (process ${host.legacyAgent!.pid}) '
+                'still serves this machine. Running both would make them knock each other '
+                'offline, so this version waits until it stops.',
+              ),
+              const SizedBox(height: 20),
+              FilledButton(onPressed: () => _stop(context), child: const Text('Stop it and continue')),
+              const SizedBox(height: 8),
+              TextButton(onPressed: host.boot, child: const Text('Check again')),
+            ]),
+          ),
+        ),
+      );
 }
 
 /// Several profiles and no saved choice: the user picks (ADR-0020 §2).

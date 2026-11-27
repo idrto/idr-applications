@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:idr_target/src/agent/toml_writer.dart';
+import 'package:idr_target/src/profiles/agent_control.dart';
 import 'package:idr_target/src/profiles/profile_registry.dart';
 import 'package:idr_target/src/profiles/profile_selection.dart';
 import 'package:path/path.dart' as p;
@@ -146,10 +147,34 @@ void main() {
       expect((await reg.list()).single.id, x.id);
     });
 
+    test('a stale PID file does not block migration and is removed (K-4)', () async {
+      final legacy = reg.legacyDir..createSync(recursive: true);
+      File(p.join(legacy.path, 'target.local.toml')).writeAsStringSync('# legacy');
+      final pidFile = File(p.join(legacy.path, 'target-agent.pid'))..writeAsStringSync('2147480000\n');
+      expect(await reg.migrate(), isNotNull, reason: 'no such process: nothing runs');
+      expect(pidFile.existsSync(), isFalse, reason: 'a reused PID can never match later');
+    });
+
     test('a fresh machine gets an empty registry', () async {
       expect(await reg.migrate(), isNull);
       expect(await reg.list(), isEmpty);
       expect(reg.file.existsSync(), isTrue);
+    });
+  });
+
+  group('agent status', () {
+    test('reads serving work and superseded state; older agents default to none (A-1, A-7)', () {
+      final now = AgentStatus({
+        'relay_streams_active': 2,
+        'acme_in_progress': true,
+        'presence': [
+          {'role': 'primary', 'connected': true, 'superseded': false},
+          {'role': 'secondary', 'connected': false, 'superseded': true},
+        ],
+      });
+      expect([now.relayStreamsActive, now.acmeInProgress, now.presenceSuperseded], [2, true, true]);
+      final old = AgentStatus({'presence': [{'role': 'primary', 'connected': true}]});
+      expect([old.relayStreamsActive, old.acmeInProgress, old.presenceSuperseded], [0, false, false]);
     });
   });
 

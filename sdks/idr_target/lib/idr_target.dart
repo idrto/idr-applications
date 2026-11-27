@@ -31,6 +31,7 @@ export 'src/plan/business_plan.dart';
 export 'src/profiles/agent_control.dart'
     show AgentControlException, AgentLease, AgentStatus, ProfileAgentClient, profileAgentName;
 export 'src/profiles/agent_launcher.dart';
+export 'src/profiles/legacy_agent.dart' show LegacyAgent, LegacyAgentRunning, findLegacyAgent, stopLegacyAgent;
 export 'src/profiles/profile_registry.dart';
 export 'src/profiles/profile_selection.dart';
 export 'src/profiles/target_profiles.dart';

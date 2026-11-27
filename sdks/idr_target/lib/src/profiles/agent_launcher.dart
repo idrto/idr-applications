@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import 'agent_control.dart';
 import 'file_lock.dart';
+import 'legacy_agent.dart';
 import 'profile_registry.dart';
 
 /// Starts and stops profile agents as processes of their own (ADR-0020 §3):
@@ -62,6 +63,8 @@ class ProfileAgentLauncher {
         final c = client(x);
         final running = await c.status();
         if (running != null) return running;
+        final old = await legacyAgentFor(x);
+        if (old != null) throw LegacyAgentRunning(old);
         if (!File(binaryPath).existsSync()) {
           throw StateError('target-agent binary not found: $binaryPath');
         }
@@ -92,6 +95,21 @@ class ProfileAgentLauncher {
           '${startTimeout.inSeconds} s, so it was stopped. It may be an older '
           'version without profile support; see its log.',
         );
+  }
+
+  /// The pre-profile agent still serving [x]'s folder, if [x] is the
+  /// migrated profile. It uses the old pipe name, so `status()` can't see it,
+  /// and a second agent there would knock it off Presence: callers refuse to
+  /// start until the user stops it (ADR-0020 Migration).
+  Future<LegacyAgent?> legacyAgentFor(TargetProfile x) async {
+    if (!x.legacy) return null;
+    final old = await findLegacyAgent(Directory(x.dir));
+    if (old == null) return null;
+    // A stale PID file whose PID now belongs to a profile agent.
+    for (final other in await registry.list()) {
+      if ((await client(other).status())?.pid == old.pid) return null;
+    }
+    return old;
   }
 
   /// Intentional stop: records `stopped` first, so no client restarts it,

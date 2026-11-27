@@ -62,6 +62,10 @@ CliError? translateTargetError(Object e) => switch (e) {
               : null,
           code: code.wire,
         ),
+      // ADR-0020 Migration: never stopped without the user asking.
+      LegacyAgentRunning() => CliError(CliExit.failure, '$e',
+          hint: 'Run `idr profiles stop-legacy` to stop it, then try again.',
+          code: 'LEGACY_AGENT_RUNNING'),
       StateError(:final message) when message.contains('sign in first') =>
         CliError(CliExit.auth, 'Not signed in.',
             hint: 'Run `idr login`.', code: 'AUTH_REQUIRED'),

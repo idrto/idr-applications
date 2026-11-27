@@ -28,17 +28,31 @@ class ProfileHost extends ChangeNotifier {
   List<TargetProfile> all = const [];
   String? error;
 
+  /// An agent from the pre-profile version still serves the folder this app
+  /// would adopt or open (ADR-0020 Migration). Nothing opens until the user
+  /// stops it ([stopLegacyAgentAndRetry]).
+  LegacyAgent? legacyAgent;
+
+  /// Profile ids whose agent reports `presence[].superseded`: another agent
+  /// with the same host identity runs somewhere.
+  Set<String> superseded = const {};
+
   /// Profile ids whose agent answers (any app's), refreshed every 5 s.
   Set<String> serving = const {};
   Timer? _poll;
 
   Future<void> refreshServing() async {
-    final now = {
-      for (final x in all)
-        if (await profiles.launcher.client(x).status() != null) x.id,
-    };
-    if (setEquals(now, serving)) return;
+    final now = <String>{};
+    final dup = <String>{};
+    for (final x in all) {
+      final s = await profiles.launcher.client(x).status();
+      if (s == null) continue;
+      now.add(x.id);
+      if (s.presenceSuperseded) dup.add(x.id);
+    }
+    if (setEquals(now, serving) && setEquals(dup, superseded)) return;
     serving = now;
+    superseded = dup;
     notifyListeners();
   }
 
@@ -111,6 +125,8 @@ class ProfileHost extends ChangeNotifier {
   Future<void> boot() async {
     await _loadSwitch();
     _poll ??= Timer.periodic(const Duration(seconds: 5), (_) => unawaited(refreshServing()));
+    legacyAgent = null;
+    error = null;
     try {
       final r = await profiles.select();
       all = await profiles.registry.list();
@@ -122,6 +138,8 @@ class ProfileHost extends ChangeNotifier {
         case NoProfiles() || UnknownProfile():
           error = 'No profile could be opened.';
       }
+    } on LegacyAgentRunning catch (e) {
+      legacyAgent = e.agent;
     } catch (e) {
       error = describeError(e);
     }
@@ -129,7 +147,29 @@ class ProfileHost extends ChangeNotifier {
     await refreshServing();
   }
 
+  /// The user agreed to stop the pre-profile agent: stop it, then boot again.
+  Future<void> stopLegacyAgentAndRetry() async {
+    final old = legacyAgent;
+    if (old == null) return;
+    if (!await stopLegacyAgent(old)) {
+      error = 'The older Target agent (process ${old.pid}) did not stop. '
+          'Close it from Task Manager, then open this app again.';
+      legacyAgent = null;
+      notifyListeners();
+      return;
+    }
+    await boot();
+  }
+
   Future<void> _open(TargetProfile x) async {
+    // The migrated folder may still be served by the pre-profile agent: open
+    // nothing until the user stops it.
+    final old = await profiles.launcher.legacyAgentFor(x);
+    if (old != null) {
+      legacyAgent = old;
+      notifyListeners();
+      return;
+    }
     final c = TargetController.forProfile(profiles, x);
     controller = c;
     choice = null;
