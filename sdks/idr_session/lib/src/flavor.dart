@@ -17,7 +17,13 @@ class IdrFlavor {
     this.isDev = false,
     this.nativeSignIn = true,
     this.agentConsoleLogs = false,
-  });
+    bool? acmeStaging,
+  }) : acmeStaging = acmeStaging ?? isDev;
+
+  /// Target agent asks Let's Encrypt's staging server (untrusted test
+  /// certificates, loose rate limits) for custom-domain certificates.
+  /// Defaults to [isDev] when the file omits it.
+  final bool acmeStaging;
 
   /// `prod`, `dev`, `staging`, … (the config file's name).
   final String name;
@@ -105,6 +111,7 @@ class IdrFlavor {
         isDev: j['dev'] == true,
         nativeSignIn: j['nativeSignIn'] as bool? ?? true,
         agentConsoleLogs: j['agentConsoleLogs'] == true,
+        acmeStaging: j['acmeStaging'] as bool?,
       );
 
   /// Billing / control plane API base (env: `IDR_CONTROL_PLANE_URL`, or

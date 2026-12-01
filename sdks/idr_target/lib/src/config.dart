@@ -79,6 +79,7 @@ class IdrTargetConfig {
     String? discoveryKey,
     String? agentRegion,
     bool? insecureDev,
+    bool? acmeStaging,
     this.httpUpstream = '127.0.0.1:18080',
     this.tlsUpstream = '127.0.0.1:443',
     this.tls = const IdrTlsConfig(),
@@ -107,7 +108,8 @@ class IdrTargetConfig {
             discoveryKey ?? 'ri-IXqT0A69yuxaS6wppxnX8gUsdDC_Nl6aUtglQUK8',
         agentRegion = agentRegion ??
             (mode == IdrTargetMode.development ? 'local' : 'eu-central'),
-        insecureDev = insecureDev ?? (mode == IdrTargetMode.development);
+        insecureDev = insecureDev ?? (mode == IdrTargetMode.development),
+        acmeStaging = acmeStaging ?? (mode == IdrTargetMode.development);
 
   /// Billing Auth+Billing control plane origin.
   final Uri controlPlaneUrl;
@@ -126,6 +128,10 @@ class IdrTargetConfig {
   final String httpUpstream;
   final String tlsUpstream;
   final bool insecureDev;
+
+  /// Let's Encrypt staging server for custom-domain certificates (untrusted
+  /// test certificates). Defaults to development mode.
+  final bool acmeStaging;
   final IdrTlsConfig tls;
 
   /// Google SSO via Billing's `/api/auth/native/sign-in/social` (see

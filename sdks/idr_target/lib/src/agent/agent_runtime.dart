@@ -171,7 +171,7 @@ class AgentRuntime {
       acmeEnabled: acmeDomains.isNotEmpty,
       acmeDomains: acmeDomains,
       acmeEmail: usingParty,
-      acmeStaging: config.mode == IdrTargetMode.development,
+      acmeStaging: config.acmeStaging,
       acmeWebroot: p.join(dir.path, 'acme', 'webroot'),
       acmeCertDir: acmeCertDir(dir),
       requireSourcePolicy: requireSourcePolicy?.call() ?? false,

@@ -119,6 +119,7 @@ Future<IdrTarget> createTarget() async => cliProfiles.open(
         mode: IdrFlavor.current.isDev
             ? IdrTargetMode.development
             : IdrTargetMode.production,
+        acmeStaging: IdrFlavor.current.acmeStaging,
         nativeSignIn: IdrFlavor.current.nativeSignIn,
       ),
     );
