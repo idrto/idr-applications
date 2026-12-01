@@ -48,8 +48,10 @@ class TargetController extends ChangeNotifier {
 
   /// One profile's Target (ADR-0020): its own store and its own agent,
   /// shared with `idr --profile`.
-  TargetController.forProfile(TargetProfiles this.profiles, TargetProfile this.profile)
-    : store = SessionStore.forProfileDir(profile.dir),
+  TargetController.forProfile(
+    TargetProfiles this.profiles,
+    TargetProfile this.profile,
+  ) : store = SessionStore.forProfileDir(profile.dir),
       _sharedStore = true,
       _injected = null {
     target = profiles!.open(profile!, buildConfig(), store: store);
@@ -144,7 +146,8 @@ class TargetController extends ChangeNotifier {
   Future<void> _checkAgentElsewhere() async {
     if (profile != null) {
       // The same profile's agent, started by `idr`: attach and show it.
-      if (state.agent == AgentRuntimeStatus.stopped && !busy) await target.attachAgent();
+      if (state.agent == AgentRuntimeStatus.stopped && !busy)
+        await target.attachAgent();
       return;
     }
     final now = registration != null && await target.agentRunningElsewhere();
@@ -160,7 +163,10 @@ class TargetController extends ChangeNotifier {
     _storeWatch = dir.watch().listen((e) {
       if (p.basename(e.path) != p.basename(_storeFile.path)) return;
       _storeChanged?.cancel();
-      _storeChanged = Timer(const Duration(milliseconds: 300), _reloadIfChanged);
+      _storeChanged = Timer(
+        const Duration(milliseconds: 300),
+        _reloadIfChanged,
+      );
     });
   }
 
@@ -169,7 +175,8 @@ class TargetController extends ChangeNotifier {
     if (busy || target.status == IdrTargetStatus.running) return;
     final s = await store.loadSession();
     final reg = await store.readJson('registration');
-    if (s?.email == session?.email && (reg != null) == (registration != null)) return;
+    if (s?.email == session?.email && (reg != null) == (registration != null))
+      return;
     try {
       await target.start(launchAgent: false);
       await _loadLocal();
@@ -604,11 +611,11 @@ class TargetController extends ChangeNotifier {
   /// No backup of the root: use this machine as a Target that the admin
   /// machine approves, instead of the admin.
   Future<void> continueAsTarget() => run('Switching to Target', () async {
-        await target.saveAccountPath('joinTarget');
-        await target.saveEnterpriseUiFlags(entityRole: 'enrollTarget');
-        caRecovery = false;
-        await finishSetup();
-      });
+    await target.saveAccountPath('joinTarget');
+    await target.saveEnterpriseUiFlags(entityRole: 'enrollTarget');
+    caRecovery = false;
+    await finishSetup();
+  });
 
   /// Gate hook: resume setup after the app restarted mid-way or billing passed.
   Future<void> resumeSetup() => run('Finishing setup', finishSetup);
@@ -829,7 +836,17 @@ class TargetController extends ChangeNotifier {
 
   // --- Agent (idr start) -------------------------------------------------------
 
-  Future<void> startServing() => run('Starting the Target agent', () async {
+  Future<void> startServing() => run('Starting the Target agent', _start);
+
+  /// Stop + start in one busy step, so the agent re-reads its custom domains
+  /// and requests their certificates.
+  Future<void> restartForCertificates() =>
+      run('Restarting the agent to request the certificate', () async {
+        await target.stop();
+        await _start();
+      });
+
+  Future<void> _start() async {
     await target.hydrateSubscription();
     if (!covered) return;
     await target.start();
@@ -841,7 +858,7 @@ class TargetController extends ChangeNotifier {
         '${a == null ? '' : ': ${a.message}'}',
       );
     }
-  });
+  }
 
   Future<void> stopServing() => run('Stopping the Target agent', target.stop);
 

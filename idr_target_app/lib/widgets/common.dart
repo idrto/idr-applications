@@ -194,28 +194,35 @@ class BusyOverlay extends StatelessWidget {
             left: 0,
             right: 0,
             bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              decoration: const BoxDecoration(
-                color: IdrColors.zinc900,
-                border: Border(top: BorderSide(color: IdrColors.zinc700)),
-              ),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
+            // Material gives the Text a default style (no yellow debug underline).
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 8,
+                ),
+                decoration: const BoxDecoration(
+                  color: IdrColors.zinc900,
+                  border: Border(top: BorderSide(color: IdrColors.zinc700)),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '${controller.busyLabel}…',
-                    style: IdrText.body(size: 12, color: Colors.white),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    Text(
+                      '${controller.busyLabel}…',
+                      style: IdrText.body(size: 12, color: Colors.white),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

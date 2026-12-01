@@ -75,6 +75,27 @@ class _DomainsSectionState extends State<DomainsSection> {
         ? '${d.domain} already points here and is verified.'
         : 'Added ${d.domain}. Create the DNS record below, then check it.';
     await _load();
+    if (d.verified) await _requestCertificate(d.domain);
+  }
+
+  /// The running agent only reads domains at start: restart it so it asks
+  /// Let's Encrypt for [domain] now instead of showing a pending certificate.
+  Future<void> _requestCertificate(String domain) async {
+    if (!c.agentRunning || c.busy) return;
+    _notice = '$domain is verified. Requesting its certificate.';
+    _requested[domain] = DateTime.now();
+    await _restart();
+    if (mounted) setState(() {});
+  }
+
+  /// Auto-requested domains: the card shows "requesting" instead of the
+  /// restart button until the agent writes a status, or 2 minutes pass.
+  final _requested = <String, DateTime>{};
+
+  bool _isRequesting(String domain) {
+    final t = _requested[domain];
+    return t != null &&
+        DateTime.now().difference(t) < const Duration(minutes: 2);
   }
 
   Future<void> _verify(CustomDomain d) async {
@@ -88,6 +109,7 @@ class _DomainsSectionState extends State<DomainsSection> {
           : null;
     }
     await _load();
+    if (r != null && r.verified) await _requestCertificate(r.domain);
   }
 
   Future<void> _remove(CustomDomain d) async {
@@ -116,10 +138,8 @@ class _DomainsSectionState extends State<DomainsSection> {
   }
 
   /// The agent reads verified domains when it starts: restart to apply.
-  Future<void> _restart() async {
-    await c.stopServing();
-    await c.startServing();
-  }
+  Future<void> _restart() =>
+      c.agentRunning ? c.restartForCertificates() : c.startServing();
 
   @override
   Widget build(BuildContext context) {
@@ -220,6 +240,7 @@ class _DomainsSectionState extends State<DomainsSection> {
               onVerify: () => _verify(d),
               onRemove: () => _remove(d),
               onRestart: _restart,
+              requesting: _isRequesting(d.domain),
             ),
           ),
       ],
@@ -234,9 +255,11 @@ class _DomainCard extends StatelessWidget {
     required this.onVerify,
     required this.onRemove,
     required this.onRestart,
+    required this.requesting,
   });
 
   final CustomDomain domain;
+  final bool requesting;
   final TargetController controller;
   final VoidCallback onVerify;
   final VoidCallback onRemove;
@@ -252,6 +275,8 @@ class _DomainCard extends StatelessWidget {
     final acme = d.verified ? c.target.acmeStatus(d.domain) : null;
     final certOk = acme?.state == 'issued' || acme?.state == 'valid';
     final certFailed = acme?.state == 'failed';
+    // Auto-restart in flight or agent working: no restart button, show progress.
+    final issuing = acme?.state == 'issuing' || (requesting && acme == null);
     final dnsStep = d.verified
         ? IdrStepStatus.done
         : (d.lastError != null ? IdrStepStatus.error : IdrStepStatus.active);
@@ -261,6 +286,11 @@ class _DomainCard extends StatelessWidget {
         ? IdrStepStatus.done
         : certFailed
         ? IdrStepStatus.error
+        : issuing
+        ? IdrStepStatus.active
+        // No status file: the agent has not asked for it yet (needs a restart).
+        : acme == null
+        ? IdrStepStatus.pending
         : IdrStepStatus.active;
     return IdrCard(
       padding: const EdgeInsets.all(16),
@@ -293,8 +323,10 @@ class _DomainCard extends StatelessWidget {
                 ? 'Certificate issued'
                 : certFailed
                 ? 'Certificate request failed'
-                : acme?.state == 'issuing'
+                : issuing
                 ? "Requesting certificate from Let's Encrypt"
+                : d.verified && acme == null
+                ? 'Certificate not requested yet: restart serving to request it'
                 : 'Certificate: issued automatically after verification',
             status: certStep,
             detail: certOk ? 'expires ${_day(acme?.notAfter)}' : null,
@@ -373,7 +405,7 @@ class _DomainCard extends StatelessWidget {
                   size: IdrButtonSize.sm,
                   onPressed: c.busy ? null : onVerify,
                 ),
-              if (d.verified && !certOk)
+              if (d.verified && !certOk && !issuing)
                 IdrButton(
                   label: c.agentRunning
                       ? 'Restart to request certificate'
