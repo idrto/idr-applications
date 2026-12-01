@@ -276,7 +276,14 @@ class _DomainCard extends StatelessWidget {
     final certOk = acme?.state == 'issued' || acme?.state == 'valid';
     final certFailed = acme?.state == 'failed';
     // Auto-restart in flight or agent working: no restart button, show progress.
-    final issuing = acme?.state == 'issuing' || (requesting && acme == null);
+    // An "issuing" file left by a stopped agent is stale: one attempt takes
+    // at most ~6 min (three 120 s waits), so after 10 min offer the button again.
+    final attempt = acme?.lastAttemptAt;
+    final issuing =
+        (acme?.state == 'issuing' &&
+            attempt != null &&
+            DateTime.now().difference(attempt) < const Duration(minutes: 10)) ||
+        (requesting && acme == null);
     final dnsStep = d.verified
         ? IdrStepStatus.done
         : (d.lastError != null ? IdrStepStatus.error : IdrStepStatus.active);
@@ -288,10 +295,8 @@ class _DomainCard extends StatelessWidget {
         ? IdrStepStatus.error
         : issuing
         ? IdrStepStatus.active
-        // No status file: the agent has not asked for it yet (needs a restart).
-        : acme == null
-        ? IdrStepStatus.pending
-        : IdrStepStatus.active;
+        // No status file or a stale one: not requested (needs a restart).
+        : IdrStepStatus.pending;
     return IdrCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -325,7 +330,7 @@ class _DomainCard extends StatelessWidget {
                 ? 'Certificate request failed'
                 : issuing
                 ? "Requesting certificate from Let's Encrypt"
-                : d.verified && acme == null
+                : d.verified
                 ? 'Certificate not requested yet: restart serving to request it'
                 : 'Certificate: issued automatically after verification',
             status: certStep,
