@@ -9,6 +9,7 @@ class TokenRefresher {
     required this.mint,
     this.refreshSkew = const Duration(minutes: 5),
     this.onRefreshed,
+    this.minDelay = const Duration(seconds: 15),
   });
 
   final AgentTokenClient client;
@@ -16,25 +17,43 @@ class TokenRefresher {
   final Duration refreshSkew;
   final Future<void> Function(EntitlementToken token)? onRefreshed;
 
+  /// Floor between refresh attempts (see [refreshDelay]).
+  final Duration minDelay;
+
   Timer? _timer;
+  bool _running = false;
   EntitlementToken? current;
 
   void start(EntitlementToken token) {
     current = token;
+    _running = true;
+    _schedule(refreshDelay(token.expiresAt, skew: refreshSkew, minDelay: minDelay));
+  }
+
+  void _schedule(Duration delay) {
     _timer?.cancel();
-    final delay = refreshDelay(token.expiresAt, skew: refreshSkew);
     _timer = Timer(delay, () async {
       try {
-        current = await mint();
-        await onRefreshed?.call(current!);
-        start(current!);
+        final next = await mint();
+        if (!_running) return;
+        current = next;
+        await onRefreshed?.call(next);
+        start(next);
       } catch (_) {
-        // Facade maps to needsAttention.
+        // Facade maps to needsAttention. Keep trying: one failed mint (e.g. DNS
+        // down during a network blip) used to end refreshing for good, so the
+        // token expired and Presence refused every session until a restart.
+        // Retries come at half the remaining lifetime, then every [minDelay].
+        final last = current;
+        if (_running && last != null) {
+          _schedule(refreshDelay(last.expiresAt, skew: refreshSkew, minDelay: minDelay));
+        }
       }
     });
   }
 
   void stop() {
+    _running = false;
     _timer?.cancel();
     _timer = null;
   }
@@ -58,18 +77,17 @@ Duration refreshDelay(
   DateTime expiresAt, {
   Duration skew = const Duration(minutes: 5),
   DateTime? now,
+  Duration minDelay = const Duration(seconds: 15),
 }) {
   final n = now ?? DateTime.now().toUtc();
   final ttl = expiresAt.difference(n);
   if (ttl <= Duration.zero) {
-    return const Duration(seconds: 15);
+    return minDelay;
   }
   var wait = expiresAt.subtract(skew).difference(n);
-  if (wait < const Duration(seconds: 15)) {
+  if (wait < minDelay) {
     final half = Duration(milliseconds: ttl.inMilliseconds ~/ 2);
-    wait = half < const Duration(seconds: 15)
-        ? const Duration(seconds: 15)
-        : half;
+    wait = half < minDelay ? minDelay : half;
   }
   return wait;
 }

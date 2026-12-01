@@ -58,7 +58,7 @@ Future<int> runChatRepl(IdrSource source) async {
         continue;
       }
       try {
-        await source.activate(svc, model: id);
+        await source.activate(svc, model: id, warm: true);
         stdout.writeln(source.state.activeModel);
       } catch (e) {
         stderr.writeln(redact('model switch failed: $e'));

@@ -287,21 +287,29 @@ class IdrSource {
   }
 
   Future<void> _connectCore(IdrAuthSession session, String target) async {
+    final clock = Stopwatch()..start();
+    // One INFO per step (a handful per connect): ms since connect start.
+    void phase(String name) => _log.info('connection.phase.completed',
+        attrs: {'phase': name, 'duration_ms': clock.elapsedMilliseconds});
     final token = await _accessToken(session);
+    phase('auth_token');
     try {
       // Approved machine_source identity → mTLS; otherwise bearer-only
       // (anonymous Source, Service Provider targets).
       final dpIdentityJson = await _identity.approvedIdentityJson();
+      phase('identity');
       await _connection.connect(
         authToken: token,
         sourceId: presenceSourceId(dpIdentityJson), // device ski, never the email (D9)
         fqhn: target,
         dpIdentityJson: dpIdentityJson,
       );
+      phase('connected');
       final connectedFqhn = _connection.fqhn ?? target;
       await _prefs?.setLastFqhn(connectedFqhn);
 
       final catalog = await _connection.listNamedServiceCatalog();
+      phase('catalog_listed');
       final services = ServiceSelection.fromCatalogEntries(catalog);
 
       final preferred = ServiceSelection.named(
@@ -331,6 +339,7 @@ class IdrSource {
       if (preferred != null) {
         try {
           await activate(preferred.name);
+          phase('service_activated');
         } catch (e) {
           _publish(
             attention: SourceAttention(
@@ -386,18 +395,24 @@ class IdrSource {
   }
 
   /// Activate a named catalog service and load models.
-  Future<void> activate(String name, {String? model}) async {
+  /// Makes [name] the active service and picks its model. With [warm], an
+  /// Ollama model starts loading on the Target in the background so the first
+  /// prompt does not wait for it; connect's auto-activate leaves it off, so
+  /// connecting alone never loads a model.
+  Future<void> activate(String name, {String? model, bool warm = false}) async {
     await ensureConnected();
     final services =
         _state.services.isEmpty ? await listServices() : _state.services;
 
     final found = ServiceSelection.named(services, name) ??
         ServiceSelection.fromAdvertisedName(name.trim());
+    // Same service as a moment ago on this connection: its model list is current.
+    final reuseModels = _activeSelection?.name == found.name && _state.models.isNotEmpty;
     _activeSelection = found;
 
     await _prefs?.setActiveService(found.name);
 
-    final models = await listModels();
+    final models = reuseModels ? _state.models : await listModels();
     var activeModel = model?.trim();
     if (activeModel != null && activeModel.isEmpty) activeModel = null;
     activeModel ??= await _prefs?.activeModel;
@@ -406,6 +421,13 @@ class IdrSource {
       activeModel = models.isNotEmpty ? models.first : null;
     }
     await _prefs?.setActiveModel(activeModel);
+    final session = _connection.session;
+    if (warm && activeModel != null && session != null) {
+      // The span records a failure; a cold first prompt is the only cost.
+      unawaited(_chat
+          .warmModel(session: session, service: found, model: activeModel)
+          .catchError((Object _) {}));
+    }
 
     _publish(
       activeService: found.name,

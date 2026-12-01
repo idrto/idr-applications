@@ -123,6 +123,55 @@ void main() {
     });
   });
 
+  group('TokenRefresher retry', () {
+    AgentTokenClient client() => AgentTokenClient(
+          apiBaseUrl: 'http://127.0.0.1:1',
+          store: SessionStore(storage: MemoryStorage()),
+          crypto: _FakeCrypto(),
+        );
+    EntitlementToken token(String t, Duration fromNow) =>
+        EntitlementToken(token: t, expiresAt: DateTime.now().toUtc().add(fromNow));
+
+    test('a failed mint is retried, so the token does not lapse', () async {
+      var calls = 0;
+      final refreshed = Completer<EntitlementToken>();
+      final refresher = TokenRefresher(
+        client: client(),
+        minDelay: const Duration(milliseconds: 10),
+        mint: () async {
+          calls++;
+          if (calls == 1) throw const SocketException('Failed host lookup');
+          return token('fresh-jwt', const Duration(hours: 1));
+        },
+        onRefreshed: (t) async => refreshed.complete(t),
+      );
+      refresher.start(token('stale-jwt', const Duration(minutes: -1)));
+      final got = await refreshed.future.timeout(const Duration(seconds: 5));
+      refresher.stop();
+      expect(got.token, 'fresh-jwt');
+      expect(calls, 2);
+    });
+
+    test('stop ends retries', () async {
+      var calls = 0;
+      final refresher = TokenRefresher(
+        client: client(),
+        minDelay: const Duration(milliseconds: 10),
+        mint: () async {
+          calls++;
+          throw const SocketException('down');
+        },
+      );
+      refresher.start(token('stale-jwt', const Duration(minutes: -1)));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      refresher.stop();
+      final after = calls;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, after);
+      expect(after, greaterThan(1));
+    });
+  });
+
   group('AgentRuntime.start', () {
     test('writes identity.dp.json when start receives identity JSON', () async {
       final dir = await Directory.systemTemp.createTemp('idr-agent-runtime-');

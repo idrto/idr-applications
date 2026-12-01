@@ -22,6 +22,21 @@ class IdrOllamaClient {
   final String hostHeader;
   final IdrServiceHttpClient _http;
 
+  /// Ollama's model load time reported with the last [ask] reply, if any.
+  Duration? lastLoadDuration;
+
+  /// Loads [model] into memory without generating (Ollama: a chat request with
+  /// no messages), so the first real prompt does not wait for the load. Ollama's
+  /// own keep-alive still decides when it is unloaded.
+  Future<void> load(String model) async {
+    await _http.httpJson(
+      method: 'POST',
+      path: '/api/chat',
+      body: jsonEncode({'model': model, 'messages': const [], 'stream': false}),
+      bodyLooksComplete: (body) => body.trimLeft().startsWith('{') && body.contains('"done"'),
+    );
+  }
+
   Future<List<OllamaModelInfo>> listModels({int maxRead = 1024 * 1024}) async {
     final map = await _http.httpJson(
       method: 'GET',
@@ -75,6 +90,7 @@ class IdrOllamaClient {
         final content = msg['content'];
         if (content is String && content.isNotEmpty) yield content;
       }
+      if (map['done'] == true) lastLoadDuration = ollamaLoadDuration(map);
     }
   }
 
@@ -91,6 +107,7 @@ class IdrOllamaClient {
     final request = OllamaChatRequest(model: model, messages: messages);
     if (onDelta == null) {
       final resp = await chat(request);
+      lastLoadDuration = resp.loadDuration;
       return resp.message.content;
     }
     final buf = StringBuffer();

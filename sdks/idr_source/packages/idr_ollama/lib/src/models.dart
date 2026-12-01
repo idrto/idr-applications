@@ -24,11 +24,15 @@ class OllamaChatResponse {
     required this.model,
     required this.message,
     this.done = true,
+    this.loadDuration,
   });
 
   final String model;
   final ChatTurn message;
   final bool done;
+
+  /// Ollama's own time to load the model for this request (`load_duration`).
+  final Duration? loadDuration;
 
   factory OllamaChatResponse.fromJson(Map<String, dynamic> j) {
     final msg = j['message'];
@@ -38,8 +42,15 @@ class OllamaChatResponse {
           ? ChatTurn.fromJson(msg)
           : const ChatTurn(role: 'assistant', content: ''),
       done: j['done'] as bool? ?? true,
+      loadDuration: ollamaLoadDuration(j),
     );
   }
+}
+
+/// `load_duration` (nanoseconds) from an Ollama chat reply or final stream chunk.
+Duration? ollamaLoadDuration(Map<String, dynamic> j) {
+  final ns = j['load_duration'];
+  return ns is num ? Duration(microseconds: ns ~/ 1000) : null;
 }
 
 /// One entry from Ollama `GET /api/tags`.

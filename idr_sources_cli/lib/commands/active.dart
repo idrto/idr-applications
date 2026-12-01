@@ -50,9 +50,12 @@ class ActiveCommand extends Command<int> {
                 )
                 .name;
         final model = argResults!['model'] as String?;
+        final prompt = (argResults!['prompt'] as String?)?.trim();
         await ui.task(
           'Activating $serviceName',
-          () => source.activate(serviceName, model: model),
+          // Warm only for the REPL: a one-shot --prompt follows at once and would
+          // just queue behind the warm-up request on the Target.
+          () => source.activate(serviceName, model: model, warm: prompt == null || prompt.isEmpty),
           done: (_) => 'Active: ${_label(source)}',
         );
 
@@ -61,7 +64,6 @@ class ActiveCommand extends Command<int> {
                 .where((s) => s.name.toLowerCase() == active)
                 .firstOrNull ??
             ServiceSelection.fromAdvertisedName(serviceName);
-        final prompt = (argResults!['prompt'] as String?)?.trim();
         final data = {
           'service': source.state.activeService,
           'model': source.state.activeModel,
