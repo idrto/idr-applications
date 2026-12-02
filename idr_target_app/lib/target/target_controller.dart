@@ -705,7 +705,7 @@ class TargetController extends ChangeNotifier {
     );
     if (!check.available) {
       throw StateError(
-        '${check.verifiedFqhn} is taken. Pick another host name.',
+        '${dnsFqhn(check.verifiedFqhn)} is taken. Pick another host name.',
       );
     }
     try {

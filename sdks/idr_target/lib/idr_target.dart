@@ -5,6 +5,8 @@
 /// [IdrTargetStatus] / [IdrTargetAttention] instead of handling routine errors.
 library idr_target;
 
+export 'package:idr_dp_ffi/idr_dp_ffi.dart' show dnsFqhn;
+
 export 'package:two_key_dart_sdk/two_key_headless.dart'
     show
         BillingAuthClient,

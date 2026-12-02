@@ -70,9 +70,9 @@ class DoctorCommand extends Command<int> {
                     hint: 'idr <mode> register <host>')
                 : target.state.enrollment.awaitingAdmin
                     ? Check('host', CheckStatus.warn,
-                        '${reg.verifiedFqhn} awaiting admin approval',
+                        '${dnsFqhn(reg.verifiedFqhn)} awaiting admin approval',
                         hint: 'On the admin machine: idr <mode> approve <id>')
-                    : Check('host', CheckStatus.ok, reg.verifiedFqhn),
+                    : Check('host', CheckStatus.ok, dnsFqhn(reg.verifiedFqhn)),
           File(p.join(dir, 'identity.dp.json')).existsSync()
               ? const Check('identity', CheckStatus.ok,
                   'approved certificate (identity.dp.json)')

@@ -27,7 +27,7 @@ Future<int> runChatRepl(IdrSource source) async {
     if (text == '/status') {
       final s = source.state;
       stdout.writeln(
-        '${s.fqhn}  ${s.activeService ?? "-"}  ${s.activeModel ?? "-"}',
+        '${s.fqhn == null ? '-' : dnsFqhn(s.fqhn!)}  ${s.activeService ?? "-"}  ${s.activeModel ?? "-"}',
       );
       continue;
     }

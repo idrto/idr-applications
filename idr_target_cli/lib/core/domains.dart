@@ -40,7 +40,7 @@ Future<T> _billing<T>(Future<T> Function() call) async {
 
 /// The DNS record to create, then the check result (`add`).
 List<String> addReport(CustomDomain d) => [
-      'Added ${d.domain} to ${d.targetFqhn}.',
+      'Added ${d.domain} to ${dnsFqhn(d.targetFqhn)}.',
       'Create this DNS record at the domain\'s DNS provider:',
       '  ${d.domain}  CNAME  ${d.cnameTarget}',
       ...checkReport(d),

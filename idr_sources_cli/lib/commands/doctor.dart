@@ -98,9 +98,9 @@ class DoctorCommand extends Command<int> {
       return const Check(name, CheckStatus.skip, 'no Target to connect to');
     }
     try {
-      await ui.task('Connecting to $target', () => source.connect(target));
+      await ui.task('Connecting to ${dnsFqhn(target)}', () => source.connect(target));
       return Check(name, CheckStatus.ok,
-          '${source.state.fqhn}: ${source.state.services.length} service(s)');
+          '${dnsFqhn(source.state.fqhn ?? target)}: ${source.state.services.length} service(s)');
     } catch (e) {
       final error = translateSourceError(e) ??
           CliError(CliExit.connect, '$e', code: 'CONNECT_FAILED');

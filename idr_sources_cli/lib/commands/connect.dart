@@ -14,7 +14,7 @@ Future<void> connectWithProgress(IdrSource source, [String? fqhn]) async {
   await ui.task(
     'Connecting to $target via Presence',
     () => source.ensureConnected(target),
-    done: (_) => 'Connected to ${source.state.fqhn}.',
+    done: (_) => 'Connected to ${dnsFqhn(source.state.fqhn ?? target)}.',
   );
 }
 

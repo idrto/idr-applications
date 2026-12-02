@@ -39,7 +39,7 @@ Future<Menu> idrtMenu() => withTarget((target) async {
     if (org != null) 'Organization: ${org.name} (${org.slug}), ${org.role}',
     if (zone != null) 'Zone: ${zone.zone}, you are ${zone.role}',
     if (reg != null)
-      'Target FQHN: ${reg.verifiedFqhn}  (the name people enroll against)',
+      'Target FQHN: ${dnsFqhn(reg.verifiedFqhn)}  (the name people enroll against)',
     // Without an org, finishing setup is the next step whatever else is due.
     if (step is! Ready && !(plan == IdrBusinessPlan.enterprise && org == null))
       'Next step: ${readyStepName(step)}',
@@ -343,10 +343,10 @@ List<String> _joinHelp(IdrTarget target, String orgSlug, String zone) {
   }
   return [
     'How someone joins zone $zone:',
-    '  Target FQHN: $fqhn',
+    '  Target FQHN: ${dnsFqhn(fqhn)}',
     '  1. Add them to this zone (Add a member, below).',
     '  2. They run: idrs login',
-    '     then:     idrs enroll $fqhn --org $orgSlug',
+    '     then:     idrs enroll ${dnsFqhn(fqhn)} --org $orgSlug',
     '  3. You approve them here (Approve a pending request into this zone).',
   ];
 }

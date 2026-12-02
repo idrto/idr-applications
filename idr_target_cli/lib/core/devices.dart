@@ -102,7 +102,7 @@ Future<void> registerThisMachine(
   }
   final existing = target.registration;
   if (existing != null) {
-    ui.info('Already registered as ${existing.verifiedFqhn}.');
+    ui.info('Already registered as ${dnsFqhn(existing.verifiedFqhn)}.');
     return;
   }
   final check = await target.isHostAvailable(
@@ -113,7 +113,7 @@ Future<void> registerThisMachine(
   if (!check.available) {
     throw CliError(
       CliExit.usage,
-      '${check.verifiedFqhn} is taken. Pick another host name.',
+      '${dnsFqhn(check.verifiedFqhn)} is taken. Pick another host name.',
     );
   }
   final reg = await target.registerHost(
@@ -125,7 +125,7 @@ Future<void> registerThisMachine(
     await target.saveEnterpriseUiFlags(adminAlsoTarget: true);
   }
   ui.info(
-    'Registered ${reg.verifiedFqhn}${zone == null ? '' : ' in zone $zone'}.',
+    'Registered ${dnsFqhn(reg.verifiedFqhn)}${zone == null ? '' : ' in zone $zone'}.',
   );
   final approver = await isApprover(target);
   if (approver && await approveSelfIfPending(target, plan)) {
@@ -168,7 +168,7 @@ Future<bool> approveSelfIfPending(
   if (mine.isEmpty) return false;
   await requireBilling(target, plan, allowMembers: true);
   await target.approveEnrollment(enrollId: mine.first.id, zone: zone);
-  ui.info('Approved ${reg.verifiedFqhn} on this machine.');
+  ui.info('Approved ${dnsFqhn(reg.verifiedFqhn)} on this machine.');
   ui.info('Next: `idr start`.');
   return true;
 }
@@ -219,7 +219,7 @@ class PendingCommand extends Command<int> {
                 ? 'Nobody can enroll yet: register this machine as a Target '
                       'first (`idr ${_cmd(plan)} register`).'
                 : 'People appear here after they run '
-                      '`idrs enroll $fqhn`'
+                      '`idrs enroll ${dnsFqhn(fqhn)}`'
                       '${plan == IdrBusinessPlan.enterprise ? ' --org <org-slug>' : ''}.',
           );
           return;
@@ -248,9 +248,9 @@ class PendingCommand extends Command<int> {
 String requestLabel(EnrollmentRequest r) => switch (r.kind) {
   'zone_authority' => 'zone key for ${r.zone}',
   'machine_source' =>
-    'Source ${r.verifiedFqhn ?? r.hostLabel}'
+    'Source ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}'
         '${r.target == null ? '' : ' for ${r.target}'}',
-  _ => 'Target ${r.verifiedFqhn ?? r.hostLabel}',
+  _ => 'Target ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}',
 };
 
 /// Asks which pending enrollment (none given on the command line).

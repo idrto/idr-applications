@@ -8,8 +8,8 @@ import '../../ui/index.dart';
 String requestLabel(EnrollmentRequest r) => switch (r.kind) {
   'zone_authority' => 'Zone key for ${r.zone}',
   'machine_source' =>
-    'Source ${r.verifiedFqhn ?? r.hostLabel}${r.target == null ? '' : ' for ${r.target}'}',
-  _ => 'Target ${r.verifiedFqhn ?? r.hostLabel}',
+    'Source ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}${r.target == null ? '' : ' for ${r.target}'}',
+  _ => 'Target ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}',
 };
 
 /// Pending enrollments an admin machine reviews (`idr <mode> pending|approve|reject`).
@@ -182,7 +182,7 @@ class _ApprovalsSectionState extends State<ApprovalsSection> {
               title: 'No pending requests',
               description: reg == null
                   ? 'Nobody can enroll yet. Register this machine as a Target first.'
-                  : 'People appear here after they run: idrs enroll ${reg.verifiedFqhn.replaceAll('.idr.to', '')}'
+                  : 'People appear here after they run: idrs enroll ${dnsFqhn(reg.verifiedFqhn)}'
                         '${c.plan == IdrBusinessPlan.enterprise ? ' --org <org-slug>' : ''}',
             ),
           ),

@@ -78,7 +78,7 @@ class EnrollCommand extends Command<int> {
         final shownZone = zone ?? targetZone;
         String host;
         Future<String> enrollOnce() => ui.task(
-              'Enrolling with $fqhn',
+              'Enrolling with ${dnsFqhn(fqhn)}',
               () => source.enroll(
                 fqhn: fqhn,
                 sourceLabel: argResults!['label'] as String?,
@@ -98,7 +98,7 @@ class EnrollCommand extends Command<int> {
                 !ui.interactive) {
               rethrow;
             }
-            ui.hint('$fqhn belongs to an organization. Pick yours.');
+            ui.hint('${dnsFqhn(fqhn)} belongs to an organization. Pick yours.');
             org = pickOrg(knownOrgsFile, source.state.session!.email);
             await bind(org);
             host = await enrollOnce();

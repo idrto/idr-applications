@@ -503,7 +503,7 @@ extension on _Setup {
         target.registration != null) {
       ui.hint(
         'This machine\'s Target stays registered where it was '
-        '(${target.registration!.verifiedFqhn}).',
+        '(${dnsFqhn(target.registration!.verifiedFqhn)}).',
       );
     }
 

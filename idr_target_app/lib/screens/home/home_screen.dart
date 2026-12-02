@@ -260,7 +260,7 @@ class OverviewSection extends StatelessWidget {
       children: [
         IdrPageHeader(
           title: reg?.hostLabel ?? 'Register this machine',
-          subtitle: reg?.verifiedFqhn ?? 'This machine is not registered yet.',
+          subtitle: reg == null ? 'This machine is not registered yet.' : dnsFqhn(reg.verifiedFqhn),
           actions: reg == null
               ? null
               : IdrStatusBadge(status: _statusOf(c), label: _statusLabel(c)),
@@ -284,7 +284,7 @@ class OverviewSection extends StatelessWidget {
             title: 'Waiting for admin approval',
             message: c.isAdminMachine
                 ? 'Approve this machine under Approvals.'
-                : 'Ask your admin to approve ${reg?.verifiedFqhn ?? 'this machine'}. This page checks automatically.',
+                : 'Ask your admin to approve ${reg == null ? 'this machine' : dnsFqhn(reg.verifiedFqhn)}. This page checks automatically.',
             actions: c.isAdminMachine
                 ? IdrButton(
                     label: 'Approvals',
@@ -398,7 +398,7 @@ class OverviewSection extends StatelessWidget {
               rows: [
                 IdrInfoRow(
                   label: 'Address',
-                  value: CopyValue(value: reg.verifiedFqhn, label: 'Address'),
+                  value: CopyValue(value: dnsFqhn(reg.verifiedFqhn), label: 'Address'),
                 ),
                 IdrInfoRow(
                   label: 'Account',

@@ -548,8 +548,8 @@ class _RegisterFormState extends State<RegisterForm> {
       _hostHint = r == null
           ? 'Could not check availability.'
           : r.available
-          ? '${r.fqhn} is available.'
-          : '${r.fqhn} is taken. Pick another name.';
+          ? '${dnsFqhn(r.fqhn)} is available.'
+          : '${dnsFqhn(r.fqhn)} is taken. Pick another name.';
     });
   }
 

@@ -12,6 +12,7 @@ export 'package:two_key_dart_sdk/two_key_headless.dart'
 export 'package:idr_service_http/idr_service_http.dart' show ChatTurn;
 export 'package:idr_session/idr_session.dart'
     show FileAuthStorage, IdrAuthSession, IdrFlavor, idrSourceDirectory;
+export 'package:idr_dp_ffi/idr_dp_ffi.dart' show dnsFqhn;
 
 export 'src/catalog/service_selection.dart';
 export 'src/config.dart';

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:idr_cli_core/idr_cli_core.dart';
+import 'package:idr_source/idr_source.dart' show dnsFqhn;
 
 import 'bootstrap.dart';
 import 'commands/transfer.dart';
@@ -30,7 +31,7 @@ Future<Menu> idrMenu() => withSource((source) async {
       enrolled == null
           ? 'Source device: not enrolled yet'
           : 'Source device: enrolled as $enrolled',
-      if (target != null) 'Target: $target',
+      if (target != null) 'Target: ${dnsFqhn(target)}',
       if (enrolled == null)
         'Next step: enroll this machine with a Target, then an admin approves it.',
       'Zones, approvals and revocation are managed with idr on the admin '
