@@ -9,7 +9,7 @@ Future<void> connectWithProgress(IdrSource source, [String? fqhn]) async {
   requireSignedIn(source);
   final target = fqhn ??
       source.state.fqhn ??
-      ui.ask('Target FQHN (e.g. gpu-box--admin@acme.com)',
+      ui.ask('Target FQHN (e.g. gpu--admin-40acme-2ecom.idr.to)',
           flag: '<target-fqhn>');
   await ui.task(
     'Connecting to $target via Presence',

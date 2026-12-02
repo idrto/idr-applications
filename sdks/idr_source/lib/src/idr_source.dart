@@ -208,13 +208,15 @@ class IdrSource {
     String? zone,
   }) async {
     await _ensureAuthSession();
-    final target = (fqhn ?? _state.fqhn ?? await _prefs?.lastFqhn)?.trim();
-    if (target == null || target.isEmpty) {
+    final raw = (fqhn ?? _state.fqhn ?? await _prefs?.lastFqhn)?.trim();
+    if (raw == null || raw.isEmpty) {
       throw const IdrSourceException(
         code: 'ENROLL_FAILED',
         message: 'Target FQHN is required to enroll.',
       );
     }
+    // Accept the DNS-safe form people see (`laptop--me-40x-2ecom.idr.to`).
+    final target = canonicalPresenceFqhn(raw);
     try {
       final host = await _identity.enroll(
         targetFqhn: target,

@@ -169,7 +169,7 @@ class _Send extends Command<int> {
     }
     final target = canonicalPresenceFqhn(argResults!['target'] as String);
     if (!target.contains('--')) {
-      usageException('A Target looks like laptop--you@example.com (two hyphens); `idrs status` shows yours.');
+      usageException('A Target looks like laptop--you-40example-2ecom.idr.to (two hyphens); `idrs status` shows yours.');
     }
     final data = await agentTransfer([
       'send',

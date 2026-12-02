@@ -37,9 +37,9 @@ class EnrollCommand extends Command<int> {
 
   @override
   String get usageFooter => '\nExamples:\n'
-      '  idrs enroll laptop--you@example.com\n'
-      '  idrs enroll gpu-box--admin@acme.com --org acme --label alice-laptop\n'
-      '  idrs enroll gpu-box--admin@acme.com --org acme --zone fin';
+      '  idrs enroll laptop--you-40example-2ecom.idr.to\n'
+      '  idrs enroll gpu--admin-40acme-2ecom.idr.to --org acme --label alice-laptop\n'
+      '  idrs enroll gpu--admin-40acme-2ecom.idr.to --org acme --zone fin';
 
   @override
   Future<int> run() => withSource((source) async {
@@ -59,13 +59,14 @@ class EnrollCommand extends Command<int> {
 
         if (org != null && org.isNotEmpty) await bind(org);
         final fqhn = ui.ask(
-          'Target FQHN (e.g. gpu-box--admin@acme.com)',
+          'Target FQHN (e.g. gpu--admin-40acme-2ecom.idr.to)',
           value: argResults!.rest.firstOrNull ?? source.state.fqhn,
           flag: '<target-fqhn>',
         );
         var zone = (argResults!['zone'] as String?)?.trim().toLowerCase();
         // A zoned Target's name carries its zone; billing files it there.
-        final targetZone = SourceIdentityManager.zoneFromFqhn(fqhn);
+        final targetZone =
+            SourceIdentityManager.zoneFromFqhn(canonicalPresenceFqhn(fqhn));
         if ((zone == null || zone.isEmpty) &&
             targetZone == null &&
             boundOrg != null &&

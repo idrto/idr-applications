@@ -66,7 +66,7 @@ Future<Menu> idrMenu() => withSource((source) async {
         () => [
           'connect',
           ui.ask(
-            'Target FQHN (e.g. gpu-box--admin@acme.com)',
+            'Target FQHN (e.g. gpu--admin-40acme-2ecom.idr.to)',
             flag: '<target-fqhn>',
             validate: _slugProblem,
           ),
@@ -155,5 +155,5 @@ String _contents(Map<dynamic, dynamic> t) {
 }
 
 String? _slugProblem(String value) => RegExp(r'\s').hasMatch(value)
-    ? 'No spaces allowed (e.g. acme, or gpu-box--admin@acme.com).'
+    ? 'No spaces allowed (e.g. acme, or gpu--admin-40acme-2ecom.idr.to).'
     : null;

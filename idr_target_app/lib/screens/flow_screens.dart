@@ -155,7 +155,7 @@ class _ModeScreenState extends State<ModeScreen> {
       IdrBusinessPlan.personal: (
         'Use my own devices',
         'Your email is your account. The first machine becomes the admin and approves your other machines.',
-        'laptop--you@example.com.idr.to',
+        'laptop--you-40example-2ecom.idr.to',
       ),
       IdrBusinessPlan.enterprise: (
         'Manage an organization',
