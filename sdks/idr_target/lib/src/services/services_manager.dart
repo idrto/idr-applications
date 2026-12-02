@@ -133,13 +133,28 @@ class ServicesManager {
     }
   }
 
-  /// Serve [name] to browsers at [path] (`null` = off). HTTP services only.
-  /// Returns null on success, else the validation message.
+  /// Serve [name] to browsers (both null = off). HTTP services only.
+  /// [host]: a whole custom domain for this service. Else [path] on the
+  /// shared domain; [root] moves the browser to `/` for apps that can't run
+  /// under a sub-path. Returns null on success, else the validation message.
   Future<String?> setWeb(String name,
-      {String? path, String access = 'private'}) async {
+      {String? path,
+      String? host,
+      bool root = false,
+      String access = 'private'}) async {
     final s = _services.where((e) => e.name == name).firstOrNull;
     if (s == null) return 'Unknown service';
-    if (path != null) {
+    if (host != null) {
+      host = host.trim().toLowerCase();
+      if (!isHostname(host)) return 'Use a domain like ollama.example.com';
+      if (s.type != 'http' || !(s.baseUrl ?? '').startsWith('http://')) {
+        return 'Browser access needs an http:// endpoint';
+      }
+      if (_services.any((e) => e.name != name && e.webHost == host)) {
+        return '$host is already used by another service';
+      }
+      path = null;
+    } else if (path != null) {
       if (s.type != 'http') {
         return 'Only HTTP services can be opened in a browser';
       }
@@ -156,11 +171,21 @@ class ServicesManager {
     if (access != 'private' && access != 'public') return 'Unknown access';
     s
       ..webPath = path
+      ..webHost = host
+      ..webRoot = path != null && path != '/' && root
       ..webAccess = access;
     await persist();
     _onChange?.call();
     return null;
   }
+
+  /// Plain DNS name with at least one dot (same rule as the agent's `web_host`).
+  static bool isHostname(String h) =>
+      h.length <= 253 &&
+      h.contains('.') &&
+      h.split('.').every((l) => RegExp(
+            r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$',
+          ).hasMatch(l));
 
   /// `ollama`, `/ollama/` -> `/ollama`; empty -> `/`. Null when invalid
   /// (same rule as the agent's `web_path`).

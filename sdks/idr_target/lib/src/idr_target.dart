@@ -179,6 +179,10 @@ class IdrTarget {
       },
       onAttention: _setAttention,
     );
+    _agent.beforeRestart = () async {
+      await _adoptRefresh();
+      return _entitlement.ensureFresh();
+    };
   }
 
   final IdrTargetConfig config;
@@ -630,7 +634,9 @@ class IdrTarget {
   /// Restore session / registration / UI state and advance when possible.
   ///
   /// [launchAgent] false restores and hydrates state only (CLI read commands).
-  Future<void> start({bool launchAgent = true}) async {
+  /// [refreshAttached]: when attaching to a running profile agent, keep its
+  /// token fresh (long-running apps such as the GUI; not one-shot CLI reads).
+  Future<void> start({bool launchAgent = true, bool refreshAttached = false}) async {
     final startupClock = Stopwatch()..start();
     _setStatus(IdrTargetStatus.initializing);
     _setAttention(null);
@@ -692,7 +698,10 @@ class IdrTarget {
       }
       if (!launchAgent) {
         // A profile agent another app started: show its real state.
-        if (profile != null && await _agent.attachIfRunning()) return;
+        if (profile != null && await _agent.attachIfRunning()) {
+          if (refreshAttached) unawaited(_adoptRefresh());
+          return;
+        }
         _setStatus(IdrTargetStatus.stopped);
         return;
       }
@@ -737,11 +746,16 @@ class IdrTarget {
 
   Future<void> toggleService(String name) => _services.toggle(name);
 
-  /// Open [name] in browsers at [path] (`null` = off) on this Target's web
-  /// addresses. [access] is `private` (access key) or `public`.
+  /// Open [name] in browsers (both null = off): as the whole custom domain
+  /// [host], or at [path] on this Target's web addresses ([root]: the app runs
+  /// at `/` after opening [path]). [access] is `private` (key) or `public`.
   Future<String?> setServiceWeb(String name,
-          {String? path, String access = 'private'}) =>
-      _services.setWeb(name, path: path, access: access);
+          {String? path,
+          String? host,
+          bool root = false,
+          String access = 'private'}) =>
+      _services.setWeb(name,
+          path: path, host: host, root: root, access: access);
 
   /// Key that opens private browser services (created on first use).
   Future<String> webAccessKey() => ensureWebAccessKey(configDir);
@@ -1359,30 +1373,16 @@ class IdrTarget {
     _publishState();
   }
 
-  Future<void> _continueAfterRegistration() async {
-    final session = await _freshSession();
-    final reg = _registrationState;
-    if (session == null || reg == null) {
-      idrLog('continue: stop — missing session/registration');
-      return;
-    }
-
-    _setStatus(IdrTargetStatus.enrolling);
-    final crypto = _requireCrypto();
-    final machine = await idrTimed('machine_key', () => _identity.ensureMachineKey(crypto));
-    final targetId = await idrTimed('target_identity', () => _identity.ensureTargetIdentity(crypto));
+  /// Signed, complete machine credential for minting; null when enrollment is needed.
+  Future<Map<String, dynamic>?> _signedCredential(
+    IdrTargetRegistration reg,
+    Ed25519KeyMaterial machine,
+  ) async {
     final identity = await idrTimed('machine_identity_load', _identity.loadMachineIdentity);
     var credential = Map<String, dynamic>.from(
       (identity?['credential'] as Map?)?.cast<String, dynamic>() ?? {},
     );
-    if (credential.isEmpty || credential['ski'] == null) {
-      idrLog('continue: stop — machine credential missing SKI (enroll required)');
-      _setAttention(const IdrTargetAttention(
-        code: IdrTargetErrorCode.enrollmentRequired,
-        message: IdrTargetMessages.enrollmentRequired,
-      ));
-      return;
-    }
+    if (credential.isEmpty || credential['ski'] == null) return null;
     credential['host'] = reg.verifiedFqhn;
     credential['publicJwk'] ??= machine.publicJwk;
     credential['entityId'] ??= reg.entityId;
@@ -1398,9 +1398,59 @@ class IdrTarget {
         ski: credential['ski'] as String?,
       );
     }
+    return EnrollmentManager.isCompleteMachineCredential(credential) ? credential : null;
+  }
 
-    if (!EnrollmentManager.isCompleteMachineCredential(credential)) {
-      idrLog('continue: stop — incomplete machine credential (enroll required)');
+  /// A running profile agent this app attached to (started earlier, or by
+  /// another app that has since quit): mint now and keep its token fresh,
+  /// unless another app already refreshes it. Without this nobody refreshes,
+  /// and the agent's next restart or re-registration fails on an expired JWT.
+  Future<void> _adoptRefresh() async {
+    final reg = _registrationState;
+    if (profile == null || reg == null || _entitlement.refreshing) return;
+    final session = await _freshSession();
+    if (session == null || !await _holdRefresh()) return;
+    final crypto = _requireCrypto();
+    final machine = await _identity.ensureMachineKey(crypto);
+    final targetId = await _identity.ensureTargetIdentity(crypto);
+    final credential = await _signedCredential(reg, machine);
+    if (credential == null) return;
+    try {
+      await idrTimed('entitlement_mint', () => _entitlement.mint(
+            credential: credential,
+            privatePem: machine.privatePem,
+            targetIdentityB64url: targetId.publicB64url,
+            sessionCookie: session.sessionCookie,
+          ));
+    } catch (e) {
+      idrEvent('entitlement.agent_token.failed', errorType: 'agent_token_failed', error: e);
+      return;
+    }
+    await _agent.applyFreshEntitlement(_entitlement.entitlement!);
+    _entitlement.startRefresher(
+      credential: credential,
+      privatePem: machine.privatePem,
+      targetIdentityB64url: targetId.publicB64url,
+      sessionCookie: session.sessionCookie,
+      onRefreshed: _agent.applyFreshEntitlement,
+    );
+  }
+
+  Future<void> _continueAfterRegistration() async {
+    final session = await _freshSession();
+    final reg = _registrationState;
+    if (session == null || reg == null) {
+      idrLog('continue: stop — missing session/registration');
+      return;
+    }
+
+    _setStatus(IdrTargetStatus.enrolling);
+    final crypto = _requireCrypto();
+    final machine = await idrTimed('machine_key', () => _identity.ensureMachineKey(crypto));
+    final targetId = await idrTimed('target_identity', () => _identity.ensureTargetIdentity(crypto));
+    final credential = await _signedCredential(reg, machine);
+    if (credential == null) {
+      idrLog('continue: stop — machine credential incomplete (enroll required)');
       _setAttention(const IdrTargetAttention(
         code: IdrTargetErrorCode.enrollmentRequired,
         message: IdrTargetMessages.enrollmentRequired,
@@ -1556,8 +1606,11 @@ class IdrTarget {
 
   /// Profile mode: show this profile's agent when the other app starts it
   /// after we did (no-op while attached). False when none runs.
-  Future<bool> attachAgent() async =>
-      profile != null && _registrationState != null && await _agent.attachIfRunning();
+  Future<bool> attachAgent() async {
+    final ok = profile != null && _registrationState != null && await _agent.attachIfRunning();
+    if (ok) unawaited(_adoptRefresh());
+    return ok;
+  }
 
   /// Whether a target-agent this SDK did not start (e.g. `idr start` while the
   /// GUI is open) already answers on its local IPC. False while ours runs.

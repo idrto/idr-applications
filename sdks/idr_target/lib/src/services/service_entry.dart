@@ -16,6 +16,8 @@ class IdrServiceEntry {
     this.requireUpstreamTls,
     this.label,
     this.webPath,
+    this.webRoot = false,
+    this.webHost,
     this.webAccess = 'private',
   });
 
@@ -37,10 +39,17 @@ class IdrServiceEntry {
   /// Browser path on this Target's web address (`/` or `/name`); null = not on the web.
   String? webPath;
 
+  /// With [webPath]: opening the path moves the browser to `/` and the app
+  /// runs at the domain root (for apps that can't live under a sub-path).
+  bool webRoot;
+
+  /// Whole custom domain for this service (`ollama.example.com`); wins over [webPath].
+  String? webHost;
+
   /// `private` (access key required) or `public` (anyone with the link).
   String webAccess;
 
-  bool get onWeb => webPath != null;
+  bool get onWeb => webPath != null || webHost != null;
 
   String get endpoint {
     if (type == 'tcp') {
@@ -77,6 +86,8 @@ class IdrServiceEntry {
           'requireUpstreamTls': requireUpstreamTls,
         if (label != null) 'label': label,
         if (webPath != null) 'webPath': webPath,
+        if (webRoot) 'webRoot': true,
+        if (webHost != null) 'webHost': webHost,
         'webAccess': webAccess,
       };
 
@@ -94,6 +105,8 @@ class IdrServiceEntry {
         requireUpstreamTls: j['requireUpstreamTls'] as bool?,
         label: j['label'] as String?,
         webPath: j['webPath'] as String?,
+        webRoot: j['webRoot'] as bool? ?? false,
+        webHost: j['webHost'] as String?,
         webAccess: j['webAccess'] as String? ?? 'private',
       );
 }

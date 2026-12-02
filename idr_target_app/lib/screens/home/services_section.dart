@@ -42,11 +42,23 @@ class _ServicesSectionState extends State<ServicesSection> {
     });
   }
 
+  /// Verified domains no service owns as its own domain (shared by path services).
+  List<String> get _sharedDomains => [
+    for (final d in _webDomains)
+      if (!controller.state.services.any((s) => s.webHost == d)) d,
+  ];
+
   /// Browser link for [s]; private links carry the key once (it becomes a cookie).
   String? _link(IdrServiceEntry s) {
-    if (_webDomains.isEmpty || s.webPath == null) return null;
-    final path = s.webPath == '/' ? '/' : '${s.webPath}/';
-    final base = 'https://${_webDomains.first}$path';
+    final String base;
+    if (s.webHost != null) {
+      base = 'https://${s.webHost}/';
+    } else if (s.webPath != null && _sharedDomains.isNotEmpty) {
+      final path = s.webPath == '/' ? '/' : '${s.webPath}/';
+      base = 'https://${_sharedDomains.first}$path';
+    } else {
+      return null;
+    }
     return s.webAccess == 'private' && _accessKey != null
         ? '$base?idr_key=$_accessKey'
         : base;
@@ -245,7 +257,7 @@ class _ServicesSectionState extends State<ServicesSection> {
   /// Off / Private / Public, the path, and Copy link for one HTTP service.
   Widget _webRow(BuildContext context, IdrServiceEntry s) {
     final c = controller;
-    final mode = s.webPath == null ? 'off' : s.webAccess;
+    final mode = s.onWeb ? s.webAccess : 'off';
     final link = _link(s);
     return Row(
       children: [
@@ -270,17 +282,24 @@ class _ServicesSectionState extends State<ServicesSection> {
                 : (v) => _setWeb(
                     context,
                     s,
-                    path: v == 'off' ? null : (s.webPath ?? '/${s.name}'),
+                    path: v == 'off' || s.webHost != null
+                        ? null
+                        : (s.webPath ?? '/${s.name}'),
+                    host: v == 'off' ? null : s.webHost,
+                    root: s.webRoot,
                     access: v == 'off' ? s.webAccess : v,
                   ),
           ),
         ),
-        if (s.webPath != null) ...[
+        if (s.onWeb) ...[
           const SizedBox(width: 12),
-          Text(s.webPath!, style: IdrText.mono(size: 12)),
+          Text(
+            s.webHost ?? (s.webRoot ? '${s.webPath} → opens at /' : s.webPath!),
+            style: IdrText.mono(size: 12),
+          ),
           IconButton(
-            tooltip: 'Change path',
-            onPressed: c.busy ? null : () => _editPath(context, s),
+            tooltip: 'Change address',
+            onPressed: c.busy ? null : () => _editAddress(context, s),
             icon: const Icon(
               Icons.edit_outlined,
               size: 16,
@@ -315,11 +334,15 @@ class _ServicesSectionState extends State<ServicesSection> {
     BuildContext context,
     IdrServiceEntry s, {
     String? path,
+    String? host,
+    bool root = false,
     required String access,
   }) async {
     final err = await controller.setServiceWeb(
       s.name,
       path: path,
+      host: host,
+      root: root,
       access: access,
     );
     if (err != null && context.mounted) {
@@ -327,39 +350,106 @@ class _ServicesSectionState extends State<ServicesSection> {
     }
   }
 
-  Future<void> _editPath(BuildContext context, IdrServiceEntry s) async {
-    final field = TextEditingController(text: s.webPath);
-    final path = await showDialog<String>(
+  /// Own domain, path that opens at the root, or plain path.
+  Future<void> _editAddress(BuildContext context, IdrServiceEntry s) async {
+    final freeDomains = [
+      for (final d in _webDomains)
+        if (d == s.webHost ||
+            !controller.state.services.any((e) => e.webHost == d))
+          d,
+    ];
+    var kind = s.webHost != null ? 'host' : (s.webRoot ? 'root' : 'path');
+    var host = s.webHost ?? freeDomains.firstOrNull;
+    final field = TextEditingController(text: s.webPath ?? '/${s.name}');
+    const help = {
+      'host':
+          'Works for any app, as if it ran on its own server. Add the domain '
+          '(for example ollama.example.com) under Domains first.',
+      'root':
+          'For apps that only work at / (Open WebUI and most single-page '
+          'apps). Opening the path moves the browser to /. One such app at a '
+          'time per browser.',
+      'path':
+          'Only for apps set up for a base path (for example Vite base and '
+          'router basename). Use / for a website that gets every path no '
+          'other service uses.',
+    };
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Browser path for ${s.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            IdrTextField(controller: field, mono: true, hint: '/${s.name}'),
-            const SizedBox(height: 8),
-            Text(
-              'Use / for a website (it gets every path no other service uses), or /name for an app or API.',
-              style: IdrText.body(size: 12, color: IdrColors.zinc500),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Browser address for ${s.name}'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IdrSelect<String>(
+                  value: kind,
+                  options: const [
+                    IdrOption(value: 'host', label: 'Own domain'),
+                    IdrOption(value: 'root', label: 'Path, opens at root'),
+                    IdrOption(value: 'path', label: 'Path'),
+                  ],
+                  onChanged: (v) => setLocal(() => kind = v),
+                ),
+                const SizedBox(height: 12),
+                if (kind != 'host')
+                  IdrTextField(
+                    controller: field,
+                    mono: true,
+                    hint: '/${s.name}',
+                  )
+                else if (freeDomains.isEmpty)
+                  const IdrAlert(
+                    tone: IdrTone.warning,
+                    title: 'No free verified domain',
+                    message: 'Add a domain such as ollama.example.com under Domains, then come back.',
+                  )
+                else
+                  IdrSelect<String>(
+                    value: host ?? freeDomains.first,
+                    options: [
+                      for (final d in freeDomains)
+                        IdrOption(value: d, label: d),
+                    ],
+                    onChanged: (v) => setLocal(() => host = v),
+                  ),
+                const SizedBox(height: 8),
+                Text(
+                  help[kind]!,
+                  style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: kind == 'host' && freeDomains.isEmpty
+                  ? null
+                  : () => Navigator.pop(ctx, true),
+              child: const Text('Save'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, field.text),
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
+    final path = field.text;
     field.dispose();
-    if (path != null && context.mounted) {
-      await _setWeb(context, s, path: path, access: s.webAccess);
+    if (ok == true && context.mounted) {
+      await _setWeb(
+        context,
+        s,
+        host: kind == 'host' ? (host ?? freeDomains.firstOrNull) : null,
+        path: kind == 'host' ? null : path,
+        root: kind == 'root',
+        access: s.webAccess,
+      );
     }
   }
 

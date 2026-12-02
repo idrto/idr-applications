@@ -33,6 +33,37 @@ void main() {
     expect(toml, contains('web_path = "/"\nweb_access = "public"'));
   });
 
+  test('own domain writes web_host; open-at-root writes web_root', () {
+    final toml = writer([
+      IdrServiceEntry(
+        name: 'chat',
+        baseUrl: 'http://127.0.0.1:8080',
+        webPath: '/chat',
+        webHost: 'chat.example.com',
+      ),
+      IdrServiceEntry(
+        name: 'ollama',
+        baseUrl: 'http://127.0.0.1:8080',
+        webPath: '/ollama',
+        webRoot: true,
+        webAccess: 'public',
+      ),
+    ], key: 'secret-key-0123456789').toToml();
+    expect(toml, contains('web_host = "chat.example.com"\nweb_access = "private"'));
+    expect(toml, isNot(contains('web_path = "/chat"')));
+    expect(
+      toml,
+      contains('web_path = "/ollama"\nweb_root = true\nweb_access = "public"'),
+    );
+  });
+
+  test('hostnames validate like the agent', () {
+    expect(ServicesManager.isHostname('ollama.example.com'), isTrue);
+    expect(ServicesManager.isHostname('localhost'), isFalse);
+    expect(ServicesManager.isHostname('-a.example.com'), isFalse);
+    expect(ServicesManager.isHostname('a_b.example.com'), isFalse);
+  });
+
   test('without web services nothing changes (personal / enterprise)', () {
     final toml = writer([
       IdrServiceEntry(name: 'ollama', baseUrl: 'http://127.0.0.1:11434'),

@@ -286,10 +286,14 @@ class TomlWriter {
       if (s.requireUpstreamTls != null) {
         buf.writeln('require_upstream_tls = ${s.requireUpstreamTls}');
       }
-      if (s.webPath != null) {
-        buf
-          ..writeln('web_path = "${_esc(s.webPath!)}"')
-          ..writeln('web_access = "${_esc(s.webAccess)}"');
+      if (s.webHost != null) {
+        buf.writeln('web_host = "${_esc(s.webHost!)}"');
+      } else if (s.webPath != null) {
+        buf.writeln('web_path = "${_esc(s.webPath!)}"');
+        if (s.webRoot) buf.writeln('web_root = true');
+      }
+      if (s.onWeb) {
+        buf.writeln('web_access = "${_esc(s.webAccess)}"');
       }
       final env = s.authEnvVar?.trim();
       if (env != null && env.isNotEmpty) {

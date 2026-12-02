@@ -131,7 +131,7 @@ class TargetController extends ChangeNotifier {
           (_) => _checkAgentElsewhere(),
         );
       }
-      await target.start(launchAgent: false);
+      await target.start(launchAgent: false, refreshAttached: true);
       await _loadLocal();
       if (session == null) await loadLoginOptions();
     } catch (e) {
@@ -180,7 +180,7 @@ class TargetController extends ChangeNotifier {
       return;
     }
     try {
-      await target.start(launchAgent: false);
+      await target.start(launchAgent: false, refreshAttached: true);
       await _loadLocal();
       if (session == null) await loadLoginOptions();
     } catch (e) {
@@ -890,13 +890,21 @@ class TargetController extends ChangeNotifier {
   Future<void> toggleService(String name) =>
       run('Updating $name', () => target.toggleService(name));
 
-  /// Browser access for [name]: [path] null = off. Null on success, else why not.
+  /// Browser access for [name]: [host] and [path] null = off. Null on success, else why not.
   Future<String?> setServiceWeb(
     String name, {
     String? path,
+    String? host,
+    bool root = false,
     String access = 'private',
   }) async {
-    final err = await target.setServiceWeb(name, path: path, access: access);
+    final err = await target.setServiceWeb(
+      name,
+      path: path,
+      host: host,
+      root: root,
+      access: access,
+    );
     notifyListeners();
     return err;
   }

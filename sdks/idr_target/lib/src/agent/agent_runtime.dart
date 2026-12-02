@@ -91,6 +91,10 @@ class AgentRuntime {
 
   Future<EntitlementToken?> Function()? _ensureFreshEntitlement;
 
+  /// Fresh token before a crashed profile agent restarts, for an agent this
+  /// app attached to rather than started (no [_ensureFreshEntitlement]).
+  Future<EntitlementToken?> Function()? beforeRestart;
+
   void _setStatus(AgentRuntimeStatus s) {
     if (status != s) idrEvent('agent.status.changed', attrs: {'from': status.name, 'to': s.name});
     status = s;
@@ -407,6 +411,10 @@ class AgentRuntime {
     await Future<void>.delayed(delay);
     if (_releasing) return;
     try {
+      // The agent reads the JWT file at start; an expired one makes Presence
+      // refuse every registration.
+      final fresh = await (beforeRestart ?? _ensureFreshEntitlement)?.call();
+      if (fresh != null) await applyFreshEntitlement(fresh);
       final s = await b.launcher.restartIfDesired(b.profile, logDir: _profileLogDir);
       if (s == null || !await _attach()) _setStatus(AgentRuntimeStatus.stopped);
     } catch (e) {

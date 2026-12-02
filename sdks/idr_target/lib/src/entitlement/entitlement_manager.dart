@@ -80,6 +80,9 @@ class EntitlementManager {
     }
   }
 
+  /// True while this app keeps the token fresh.
+  bool get refreshing => _refresher != null;
+
   Future<EntitlementToken?> ensureFresh() async {
     final fresh = await _refresher?.ensureFresh();
     if (fresh != null) entitlement = fresh;
