@@ -13,6 +13,7 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
+import 'package:ffi/ffi.dart' show calloc;
 import 'package:cli_completion/cli_completion.dart';
 import 'package:idr_dp_ffi/idr_dp_ffi.dart';
 import 'package:idr_telemetry/idr_telemetry.dart' show IdrLog;
@@ -20,8 +21,30 @@ import 'package:mason_logger/mason_logger.dart';
 // ponytail: not exported; drop if mason_logger restores the cursor itself.
 // ignore: implementation_imports
 import 'package:mason_logger/src/terminal_overrides.dart';
+import 'package:win32/win32.dart'
+    show CONSOLE_MODE, GetConsoleMode, GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE;
 
 const _log = IdrLog('idr_cli_core.ui');
+
+/// Runs a mason_logger prompt and then puts back the Windows console input
+/// mode. mason_logger leaves ENABLE_VIRTUAL_TERMINAL_INPUT on, and then
+/// Backspace in a later `stdin.readLineSync` (the chat REPL) deletes a whole
+/// word instead of one character.
+T _keepConsoleMode<T>(T Function() body) {
+  if (!Platform.isWindows) return body();
+  final handle = GetStdHandle(STD_INPUT_HANDLE).value;
+  final mode = calloc<Uint32>();
+  try {
+    final saved = GetConsoleMode(handle, mode).value;
+    try {
+      return body();
+    } finally {
+      if (saved) SetConsoleMode(handle, CONSOLE_MODE(mode.value));
+    }
+  } finally {
+    calloc.free(mode);
+  }
+}
 
 /// Exit codes shared by both CLIs.
 abstract final class CliExit {
@@ -270,7 +293,8 @@ class Ui {
       );
     }
     while (true) {
-      final answer = _logger.prompt('$label:', hidden: true);
+      final answer =
+          _keepConsoleMode(() => _logger.prompt('$label:', hidden: true));
       final problem = validate?.call(answer);
       if (problem == null) return answer;
       warn(problem);
@@ -279,7 +303,8 @@ class Ui {
 
   /// Yes/no question; [defaultValue] when prompts are off.
   bool confirm(String question, {bool defaultValue = false}) => interactive
-      ? _logger.confirm(question, defaultValue: defaultValue)
+      ? _keepConsoleMode(
+          () => _logger.confirm(question, defaultValue: defaultValue))
       : defaultValue;
 
   /// Picks any of [options] (space toggles, enter confirms); a usage error
@@ -301,7 +326,8 @@ class Ui {
       );
     }
     return TerminalOverrides.runZoned(
-      () => _logger.chooseAny(label, choices: options, display: display),
+      () => _keepConsoleMode(
+          () => _logger.chooseAny(label, choices: options, display: display)),
       exit: (code) {
         stdout.write('\x1B[?25h');
         exit(code);
@@ -328,7 +354,8 @@ class Ui {
     }
     // Ctrl+C in the menu exits (130); show the cursor the menu hid first.
     return TerminalOverrides.runZoned(
-      () => _logger.chooseOne(label, choices: options, display: display),
+      () => _keepConsoleMode(
+          () => _logger.chooseOne(label, choices: options, display: display)),
       exit: (code) {
         stdout.write('\x1B[?25h');
         exit(code);
