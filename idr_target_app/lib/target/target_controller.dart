@@ -146,8 +146,9 @@ class TargetController extends ChangeNotifier {
   Future<void> _checkAgentElsewhere() async {
     if (profile != null) {
       // The same profile's agent, started by `idr`: attach and show it.
-      if (state.agent == AgentRuntimeStatus.stopped && !busy)
+      if (state.agent == AgentRuntimeStatus.stopped && !busy) {
         await target.attachAgent();
+      }
       return;
     }
     final now = registration != null && await target.agentRunningElsewhere();
@@ -175,8 +176,9 @@ class TargetController extends ChangeNotifier {
     if (busy || target.status == IdrTargetStatus.running) return;
     final s = await store.loadSession();
     final reg = await store.readJson('registration');
-    if (s?.email == session?.email && (reg != null) == (registration != null))
+    if (s?.email == session?.email && (reg != null) == (registration != null)) {
       return;
+    }
     try {
       await target.start(launchAgent: false);
       await _loadLocal();
