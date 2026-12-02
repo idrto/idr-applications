@@ -27,6 +27,10 @@ $ProgressPreference = 'SilentlyContinue'
 
 # Release signing key (public). Matches release/release-key.pem.
 $PublicKeyXml = '<RSAKeyValue><Modulus>4Yy2x9ljBck0G+nvld2eVCGLqJZwTvR9viywESRfY6jLkd3XpnyBEnvl6f9/1jQFrw4ZNpC9TRQpngpBFkbHIizEJUfqtSu2DYknHwUc1G0F37plxKowgpCQGfxui4YJsiQgsaQAEA2lXxEUXtzn8m84LwEyr9WqJvYMVFmiUDgKeOAOChpcs0R9r1gRiQyklWfCGO5Vwt3RtzjKD7qN0nmsLqFpq+KWZuUMYRMFhux4HwHhvegvT0c4H9yvxbfFyZtIQ6sIAWUPsWr10DqGUS9m2mUgf/2rqkCXDCOtDE6xfcWOc4f0SjPYUKDe90hmaNC0/p5ca8fRbKyG8Vdywkvl2RtYp6GU3oA8EBk6gHQu9+Vk7JVbJW+81rXZb79D6A6sw+TikwZDvVhrwOo+WRt/Po13UFMDUl9VCxr1TihVu+bB/nzWi0SYyuaEwnR80T2xaonxp/nMjvcO36ZTdBbWx/zi8txSBeuJd6791FfT/aZ/zTGzI3E62xMcVbPD</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
+# The machine's own architecture (the registry value is not changed by emulation, unlike
+# $env:PROCESSOR_ARCHITECTURE in an emulated x64 process). ARM64 Windows gets the
+# windows-arm64 packages when the release has them, else the x64 ones (Windows 11 emulates x64).
+$NativeArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
 $Platform = 'windows-x64'
 $StateDir = Join-Path $InstallDir '.idr'
 $PlanFile = Join-Path $WorkDir 'plan.tsv'
@@ -60,6 +64,9 @@ function Get-Manifest {
   }
   $m = [Text.Encoding]::UTF8.GetString($json) | ConvertFrom-Json
   if ($m.channel -ne $Channel) { Fail "Manifest is for channel '$($m.channel)', expected '$Channel'." }
+  if ($NativeArch -eq 'ARM64' -and -not ($m.components | Where-Object { $_.files.'windows-x64' -and -not $_.files.'windows-arm64' })) {
+    $script:Platform = 'windows-arm64'
+  }
   return $m
 }
 

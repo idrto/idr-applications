@@ -23,8 +23,9 @@ AppPublisherURL=https://billing.idr.to/{#Channel}/download/
 DefaultDirName={localappdata}\Programs\IDR
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+; x64 Windows and ARM64 Windows (idr-install.ps1 picks the windows-arm64 packages there).
+ArchitecturesAllowed=x64compatible or arm64
+ArchitecturesInstallIn64BitMode=x64compatible or arm64
 ChangesEnvironment=yes
 WizardStyle=modern
 ; Same icon as the Target app (Auth_repo/download-site/favicon.svg).

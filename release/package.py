@@ -31,14 +31,14 @@ import time
 import zipfile
 from pathlib import Path
 
-PLATFORMS = ['windows-x64', 'linux-x64', 'macos-arm64']
+PLATFORMS = ['windows-x64', 'windows-arm64', 'linux-x64', 'macos-arm64']
 # Built only when the repository variable BUILD_MACOS is true; skipped when absent.
 OPTIONAL_PLATFORMS = {'macos-arm64'}
 
 # id, display name, kind, CI artifact prefix, requires, platforms
 COMPONENTS = [
     ('target-cli', 'IDR Target CLI', 'app', 'idr', ['target-agent'], PLATFORMS),
-    ('target-gui', 'IDR Target GUI', 'app', 'idr_target_app', ['target-agent'], ['windows-x64']),
+    ('target-gui', 'IDR Target GUI', 'app', 'idr_target_app', ['target-agent'], ['windows-x64', 'windows-arm64']),
     ('source-cli', 'IDR Source CLI', 'app', 'idrs', [], PLATFORMS),
     ('target-agent', 'IDR Target agent', 'dependency', 'idr', [], PLATFORMS),
 ]

@@ -33,10 +33,17 @@ put every component in one folder and a shared dependency is installed once.
 
 | Component | Platforms | Requires | Contents |
 |---|---|---|---|
-| `target-gui` | windows-x64 | `target-agent` | Target GUI (Flutter bundle) |
-| `target-cli` | windows-x64, linux-x64, macos-arm64 | `target-agent` | `idr`, `config/<flavor>.json` |
-| `source-cli` | windows-x64, linux-x64, macos-arm64 | none | `idrs`, `idr_c_api`, `source-agent`, `config/<flavor>.json` |
-| `target-agent` | all three | none | `target-agent` |
+| `target-gui` | windows-x64, windows-arm64 | `target-agent` | Target GUI (Flutter bundle) |
+| `target-cli` | windows-x64, windows-arm64, linux-x64, macos-arm64 | `target-agent` | `idr`, `config/<flavor>.json` |
+| `source-cli` | windows-x64, windows-arm64, linux-x64, macos-arm64 | none | `idrs`, `idr_c_api`, `source-agent`, `config/<flavor>.json` |
+| `target-agent` | all four | none | `target-agent` |
+
+Windows ARM64 builds run natively on GitHub's `windows-11-arm` runners (Flutter from a
+git checkout of `stable`; agent binaries from `target|source/windows-arm64` in
+`e2e-agent-binaries.zip`, so the agent repo's `e2e` build must have them first).
+One `IDR-Setup.exe` serves both: it allows x64 and ARM64 Windows and installs the
+`windows-arm64` packages when the machine is ARM64 (else x64, which Windows 11 on ARM
+emulates). The website lists "Windows on ARM" zips next to the x64 ones.
 
 macOS builds are opt-in: set the repository variable `BUILD_MACOS` to `true`
 (Settings → Secrets and variables → Actions → Variables) once the organization has

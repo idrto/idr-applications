@@ -39,8 +39,8 @@ jobs:
         # macOS is opt-in (repository variable BUILD_MACOS=true): its runners need
         # macOS Actions minutes, and a job that never gets a runner blocks publish.
         target: ${{ fromJSON(vars.BUILD_MACOS == 'true'
-          && '[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"windows-latest","plat":"windows-x64"},{"os":"macos-latest","plat":"macos-arm64"}]'
-          || '[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"windows-latest","plat":"windows-x64"}]') }}
+          && '[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"windows-latest","plat":"windows-x64"},{"os":"windows-11-arm","plat":"windows-arm64"},{"os":"macos-latest","plat":"macos-arm64"}]'
+          || '[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"windows-latest","plat":"windows-x64"},{"os":"windows-11-arm","plat":"windows-arm64"}]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,9 +68,20 @@ jobs:
           find agent-dist -type f | sort
 
       - uses: subosito/flutter-action@v2
+        if: runner.arch != 'ARM64'
         with:
           channel: stable
           cache: true
+
+      # Windows ARM64: flutter-action installs the x64 SDK; a git checkout of stable
+      # fetches the Dart SDK for the ARM64 host on first run, so builds are native.
+      - name: Flutter (Windows ARM64)
+        if: runner.arch == 'ARM64'
+        shell: pwsh
+        run: |
+          git clone --depth 1 -b stable https://github.com/flutter/flutter.git "$env:RUNNER_TEMP/flutter"
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP/flutter/bin"
+          & "$env:RUNNER_TEMP/flutter/bin/flutter.bat" --version
 
       - name: Build ${{ matrix.cli }}
         env:
@@ -138,6 +149,8 @@ jobs:
             plat: linux-x64
           - os: windows-latest
             plat: windows-x64
+          - os: windows-11-arm
+            plat: windows-arm64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,9 +169,20 @@ jobs:
           path: Auth_repo/2key-billing-sdks
 
       - uses: subosito/flutter-action@v2
+        if: runner.arch != 'ARM64'
         with:
           channel: stable
           cache: true
+
+      # Windows ARM64: flutter-action installs the x64 SDK; a git checkout of stable
+      # fetches the Dart SDK for the ARM64 host on first run, so builds are native.
+      - name: Flutter (Windows ARM64)
+        if: runner.arch == 'ARM64'
+        shell: pwsh
+        run: |
+          git clone --depth 1 -b stable https://github.com/flutter/flutter.git "$env:RUNNER_TEMP/flutter"
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP/flutter/bin"
+          & "$env:RUNNER_TEMP/flutter/bin/flutter.bat" --version
 
       - name: Linux desktop deps
         if: runner.os == 'Linux'
@@ -182,25 +206,27 @@ jobs:
       # The app looks for target-agent and idr_dp next to its exe.
       - name: Bundle agent binaries (Windows)
         if: runner.os == 'Windows'
+        env:
+          PLAT: ${{ matrix.plat }}
         run: |
           set -euo pipefail
           curl -fsSL -o e2e-agent-binaries.zip             https://github.com/idrto/agent/releases/download/e2e-latest/e2e-agent-binaries.zip
           mkdir -p agent-dist
           python -c "import zipfile; zipfile.ZipFile('e2e-agent-binaries.zip').extractall('agent-dist')"
-          rel=applications/apps/idr_target_app/build/windows/x64/runner/Release
-          cp -v agent-dist/target/windows-x64/* "${rel}/"
+          rel="applications/apps/idr_target_app/build/windows/${PLAT#windows-}/runner/Release"
+          cp -v "agent-dist/target/${PLAT}"/* "${rel}/"
           # release/package.py replaces this with the channel's config (staging.json or prod.json).
           mkdir -p "${rel}/config"
           cp -v applications/apps/config/prod.json "${rel}/config/"
           test -f "${rel}/target-agent.exe"
-          # idr_dp + OpenSSL/VC++ DLLs come with target/windows-x64 from the agent repo.
+          # idr_dp + OpenSSL/VC++ DLLs come with target/<plat> from the agent repo.
           test -f "${rel}/idr_dp.dll" || { echo "::error::idr_dp.dll missing from e2e-agent-binaries.zip"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
           name: idr_target_app-${{ matrix.plat }}
-          path: applications/apps/idr_target_app/build/windows/x64/runner/Release/
+          path: applications/apps/idr_target_app/build/windows/${{ matrix.plat == 'windows-arm64' && 'arm64' || 'x64' }}/runner/Release/
           if-no-files-found: error
           retention-days: 14
 
