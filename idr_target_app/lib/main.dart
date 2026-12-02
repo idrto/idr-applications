@@ -17,7 +17,8 @@ import 'widgets/profile_switcher.dart';
 import 'ui/index.dart'; // Theme used
 
 /// `--flavor dev|staging|prod` picks `config/<name>.json`; without it a
-/// release build is prod and `flutter run` is dev ([IdrFlavor.defaultName]).
+/// release build uses the one config shipped next to it (staging or prod
+/// download, [IdrFlavor.shippedFlavor]), else prod; `flutter run` is dev.
 /// Matches pubspec `version:`; shown in every log record.
 const _appVersion = '1.0.0+1';
 

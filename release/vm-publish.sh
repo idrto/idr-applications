@@ -4,9 +4,11 @@
 #   vm-publish.sh publish <channel> <version> <bundle.tgz>
 #       bundle: packages/<version>/… (with SHA256SUMS), manifest.{json,tsv}{,.sig},
 #       release-key.pem
-#   vm-publish.sh promote <version> <bundle.tgz>
-#       bundle: the stable manifest.{json,tsv}{,.sig} and release-key.pem;
-#       copies staging/packages/<version> to stable/ first.
+#   vm-publish.sh stage <version> <bundle.tgz>
+#       keeps the stable (prod-config) bundle CI built with that staging version
+#       in $ROOT/.candidates (not served) until it is promoted.
+#   vm-publish.sh promote <version>
+#       publishes the staged stable bundle of <version> to stable/.
 #
 # Order makes a failed run harmless: verify everything, move the version folder
 # into place (write-once), then swap the manifest last. Caddy serves $ROOT
@@ -15,7 +17,8 @@ set -euo pipefail
 umask 022
 
 ROOT="${IDR_DOWNLOADS_ROOT:-/opt/idr-downloads}"
-KEEP_STAGING=15   # staging versions kept on disk; stable versions are never pruned
+KEEP_STAGING=15   # staging versions and stable candidates kept on disk; stable versions are never pruned
+CANDIDATES="$ROOT/.candidates"
 cmd="${1:?usage: vm-publish.sh publish|promote …}"
 
 exec 9>"$ROOT/.publish.lock"
@@ -69,9 +72,8 @@ copy_setup() { # <channel root> <version> <channel>: stable URLs /<channel>/setu
   done
 }
 
-case "$cmd" in
-publish)
-  channel="${2:?channel}"; v="${3:?version}"; bundle="${4:?bundle}"
+publish() { # <channel> <version> <bundle>
+  channel="$1"; v="$2"; bundle="$3"
   [[ "$channel" =~ ^(staging|stable)$ && "$v" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo "ABORT: bad channel/version" >&2; exit 1; }
   dest="$ROOT/$channel/packages/$v"
   [[ ! -e "$dest" ]] || { echo "ABORT: $channel $v is already published; versions are write-once" >&2; exit 1; }
@@ -82,7 +84,11 @@ publish)
   verify_packages "$ROOT/$channel" "$v" || { rm -rf "$dest"; echo "ABORT: verification failed; $v removed" >&2; exit 1; }
   copy_setup "$ROOT/$channel" "$v" "$channel"
   publish_manifests "$ROOT/$channel" "$v"
+}
 
+case "$cmd" in
+publish)
+  publish "${2:?channel}" "${3:?version}" "${4:?bundle}"
   if [[ "$channel" == staging ]]; then
     # `|| true` on grep: with nothing to prune it gets no input, exits 1, and
     # pipefail would end the script with status 1 after a successful publish.
@@ -90,20 +96,22 @@ publish)
   fi
   echo "published $channel $v"
   ;;
-promote)
+stage)
   v="${2:?version}"; bundle="${3:?bundle}"
-  src="$ROOT/staging/packages/$v" dest="$ROOT/stable/packages/$v"
-  [[ -d "$src" ]] || { echo "ABORT: staging $v does not exist" >&2; exit 1; }
-  [[ ! -e "$dest" ]] || { echo "ABORT: stable $v already exists" >&2; exit 1; }
+  [[ "$v" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo "ABORT: bad version" >&2; exit 1; }
   unpack "$bundle"
   verify_manifests "$work" stable "$v"
-  mkdir -p "$ROOT/stable/packages"
-  cp -a "$src" "$ROOT/stable/packages/.$v.tmp"
-  rm -f "$ROOT/stable/packages/.$v.tmp"/manifest.*
-  mv "$ROOT/stable/packages/.$v.tmp" "$dest"
-  verify_packages "$ROOT/stable" "$v" || { rm -rf "$dest"; echo "ABORT: verification failed" >&2; exit 1; }
-  copy_setup "$ROOT/stable" "$v" stable
-  publish_manifests "$ROOT/stable" "$v"
+  mkdir -p "$CANDIDATES"
+  [[ ! -e "$CANDIDATES/$v.tgz" ]] || { echo "ABORT: stable candidate $v already staged" >&2; exit 1; }
+  cp "$bundle" "$CANDIDATES/.$v.tmp" && mv "$CANDIDATES/.$v.tmp" "$CANDIDATES/$v.tgz"
+  ls -1t "$CANDIDATES"/*.tgz | tail -n +$((KEEP_STAGING + 1)) | xargs -r rm -f
+  echo "staged stable candidate $v"
+  ;;
+promote)
+  v="${2:?version}"
+  [[ "$v" =~ ^[0-9A-Za-z.+-]+$ && -f "$CANDIDATES/$v.tgz" ]] \
+    || { echo "ABORT: no stable build of $v in $CANDIDATES (only versions built after the two-build change, last $KEEP_STAGING)" >&2; exit 1; }
+  publish stable "$v" "$CANDIDATES/$v.tgz"
   echo "promoted $v to stable"
   ;;
 *) echo "unknown command $cmd" >&2; exit 2 ;;

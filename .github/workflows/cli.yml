@@ -94,7 +94,7 @@ jobs:
           dart build cli -t "${pkg}/${bin}" -o build-out
           cp -v "build-out/bundle/bin/${exe}" dist/
           if [[ -d build-out/bundle/lib ]]; then cp -rv build-out/bundle/lib/. dist/; fi
-          # Production build: only config/prod.json ships (the default flavor of a release exe).
+          # release/package.py replaces this with the channel's config (staging.json or prod.json).
           mkdir -p dist/config
           cp -v applications/apps/config/prod.json dist/config/
 
@@ -189,7 +189,7 @@ jobs:
           python -c "import zipfile; zipfile.ZipFile('e2e-agent-binaries.zip').extractall('agent-dist')"
           rel=applications/apps/idr_target_app/build/windows/x64/runner/Release
           cp -v agent-dist/target/windows-x64/* "${rel}/"
-          # Production build: only config/prod.json ships (the default flavor of a release exe).
+          # release/package.py replaces this with the channel's config (staging.json or prod.json).
           mkdir -p "${rel}/config"
           cp -v applications/apps/config/prod.json "${rel}/config/"
           test -f "${rel}/target-agent.exe"
@@ -237,7 +237,9 @@ jobs:
 
   # main → GitHub prerelease + versioned packages, setup installers and the signed
   # manifest on the VM. The download website (Auth_repo/download-site) deploys on its
-  # own and reads that manifest. Stable only via the Promote workflow. See release/README.md.
+  # own and reads that manifest. Two builds of the same code: staging (config/staging.json)
+  # goes live at /staging/download/; stable (config/prod.json) waits on the VM until the
+  # Promote workflow puts it at /download/. See release/README.md.
   publish:
     name: Publish to staging
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -250,7 +252,6 @@ jobs:
       cancel-in-progress: false
     env:
       PUBLIC: https://billing.idr.to
-      CHANNEL: staging
     steps:
       - uses: actions/checkout@v4
         with:
@@ -265,9 +266,11 @@ jobs:
           set -euo pipefail
           version="$(tr -d '\r\n' < applications/apps/VERSION)-${GITHUB_RUN_NUMBER}"
           echo "VERSION=${version}" >> "$GITHUB_ENV"
-          python3 applications/apps/release/package.py build --artifacts artifacts \
-            --version "${version}" --channel "${CHANNEL}" --commit "${GITHUB_SHA}" --out out
-          cp applications/apps/release/release-key.pem out/
+          for ch in staging stable; do
+            python3 applications/apps/release/package.py build --artifacts artifacts \
+              --version "${version}" --channel "${ch}" --commit "${GITHUB_SHA}" --out "out-${ch}"
+            cp applications/apps/release/release-key.pem "out-${ch}/"
+          done
 
       - name: Sign manifest
         env:
@@ -277,23 +280,26 @@ jobs:
           [[ -n "${SIGNING_KEY}" ]] || { echo "::error::Secret IDR_RELEASE_SIGNING_KEY is not set (see release/README.md)."; exit 1; }
           key="$(mktemp)"; trap 'rm -f "$key"' EXIT
           printf '%s\n' "${SIGNING_KEY}" > "$key"
-          for f in manifest.json manifest.tsv; do
-            openssl dgst -sha256 -sign "$key" -out "out/$f.sig" "out/$f"
-            openssl dgst -sha256 -verify out/release-key.pem -signature "out/$f.sig" "out/$f"
+          for ch in staging stable; do
+            o="out-${ch}"
+            for f in manifest.json manifest.tsv; do
+              openssl dgst -sha256 -sign "$key" -out "$o/$f.sig" "$o/$f"
+              openssl dgst -sha256 -verify "$o/release-key.pem" -signature "$o/$f.sig" "$o/$f"
+            done
+            tar -C "$o" -czf "bundle-${ch}.tgz" packages release-key.pem manifest.json manifest.json.sig manifest.tsv manifest.tsv.sig
           done
-          tar -C out -czf bundle.tgz packages release-key.pem manifest.json manifest.json.sig manifest.tsv manifest.tsv.sig
-          ls -la bundle.tgz
+          ls -la bundle-*.tgz
 
-      # Same files as on the VM, as a GitHub prerelease (asset names must be unique).
+      # The staging build, as a GitHub prerelease (asset names must be unique).
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          p="out/packages/${VERSION}"; tag="staging-${VERSION}"
+          p="out-staging/packages/${VERSION}"; tag="staging-${VERSION}"
           files=("$p"/*.zip "$p"/*.tar.gz "$p"/standalone/* "$p/setup/staging/IDR-Setup.exe" "$p/setup/staging/idr-setup.sh"
-                 "$p/SHA256SUMS" out/manifest.json out/manifest.json.sig)
+                 "$p/SHA256SUMS" out-staging/manifest.json out-staging/manifest.json.sig)
           if gh release view "$tag" >/dev/null 2>&1; then   # re-run of the same run number
             gh release upload "$tag" --clobber "${files[@]}"
           else
@@ -316,10 +322,12 @@ jobs:
           in="/opt/idr-downloads/.incoming"
           id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           sshpass -e ssh "${opts[@]}" "${VM_USER}@${HOST}" "mkdir -p ${in}"
-          sshpass -e scp -q "${opts[@]}" bundle.tgz "${VM_USER}@${HOST}:${in}/${id}.tgz"
+          sshpass -e scp -q "${opts[@]}" bundle-staging.tgz "${VM_USER}@${HOST}:${in}/${id}-staging.tgz"
+          sshpass -e scp -q "${opts[@]}" bundle-stable.tgz "${VM_USER}@${HOST}:${in}/${id}-stable.tgz"
           sshpass -e scp -q "${opts[@]}" applications/apps/release/vm-publish.sh "${VM_USER}@${HOST}:${in}/${id}.sh"
+          # Staging goes live; the stable (prod-config) build is only kept for Promote.
           sshpass -e ssh "${opts[@]}" "${VM_USER}@${HOST}" \
-            "bash ${in}/${id}.sh publish ${CHANNEL} ${VERSION} ${in}/${id}.tgz </dev/null; rc=\$?; rm -f ${in}/${id}.tgz ${in}/${id}.sh; exit \$rc"
+            "bash ${in}/${id}.sh publish staging ${VERSION} ${in}/${id}-staging.tgz </dev/null && bash ${in}/${id}.sh stage ${VERSION} ${in}/${id}-stable.tgz </dev/null; rc=\$?; rm -f ${in}/${id}-*.tgz ${in}/${id}.sh; exit \$rc"
 
       - name: Verify public URLs
-        run: bash applications/apps/release/verify-public.sh "${PUBLIC}" "${CHANNEL}" out
+        run: bash applications/apps/release/verify-public.sh "${PUBLIC}" staging out-staging

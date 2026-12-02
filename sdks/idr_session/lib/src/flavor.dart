@@ -67,7 +67,9 @@ class IdrFlavor {
   /// Takes `--flavor <name>` out of [args], loads `config/<name>.json` into
   /// [current] and returns the other arguments.
   static List<String> init(List<String> args) {
-    var name = defaultName;
+    var name = defaultName == 'prod'
+        ? shippedFlavor(File(Platform.resolvedExecutable).parent) ?? 'prod'
+        : defaultName;
     final rest = <String>[];
     for (var i = 0; i < args.length; i++) {
       final a = args[i];
@@ -81,6 +83,20 @@ class IdrFlavor {
     }
     current = load(name);
     return rest;
+  }
+
+  /// A release download ships exactly one `config/<name>.json` next to its
+  /// exe (`staging` from /staging/download, `prod` from /download); that file
+  /// is its default flavor. Null when there is none or more than one.
+  static String? shippedFlavor(Directory exeDir) {
+    final dir = Directory([exeDir.path, 'config'].join(Platform.pathSeparator));
+    if (!dir.existsSync()) return null;
+    final names = [
+      for (final f in dir.listSync().whereType<File>())
+        if (f.path.endsWith('.json'))
+          f.uri.pathSegments.last.replaceFirst(RegExp(r'\.json$'), ''),
+    ];
+    return names.length == 1 ? names.single : null;
   }
 
   /// `config/<name>.json` next to the executable, else the first one found

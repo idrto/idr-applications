@@ -1,9 +1,18 @@
 # App releases
 
-Every push to `main` builds the apps (CI workflow), packages them, signs a release
-manifest, attaches everything to a GitHub prerelease (`staging-<version>`) and
-publishes it to the billing VM. The download website at
-**https://billing.idr.to/staging/download/** reads that manifest; the website itself
+Every push to `main` builds the apps once (CI workflow) and packages them twice:
+
+| Build | Config inside the apps | Talks to | Download page |
+|---|---|---|---|
+| staging | `config/staging.json` | `billing.idr.to`, Let's Encrypt staging | **https://billing.idr.to/staging/download/** (live on every push) |
+| stable | `config/prod.json` | `idr-billing.t.2key.app` | **https://billing.idr.to/download/** (after Promote) |
+
+The code is the same; a release exe uses the one `config/*.json` next to it as its
+default flavor (`sdks/idr_session` `IdrFlavor.shippedFlavor`), and `--flavor` still
+overrides it. Both manifests are signed. The staging build goes live on the VM and
+to a GitHub prerelease (`staging-<version>`); the stable build waits on the VM in
+`.candidates/` until it is promoted. The download website reads the channel's
+manifest from its own path; the website itself
 lives in `Auth_repo/download-site` and deploys separately
 (`Auth_repo/deploy/deploy-download.sh`), so app releases never touch it and site
 updates never rebuild the apps.
@@ -25,8 +34,8 @@ put every component in one folder and a shared dependency is installed once.
 | Component | Platforms | Requires | Contents |
 |---|---|---|---|
 | `target-gui` | windows-x64 | `target-agent` | Target GUI (Flutter bundle) |
-| `target-cli` | windows-x64, linux-x64, macos-arm64 | `target-agent` | `idr`, `config/prod.json` |
-| `source-cli` | windows-x64, linux-x64, macos-arm64 | none | `idrs`, `idr_c_api`, `source-agent`, `config/prod.json` |
+| `target-cli` | windows-x64, linux-x64, macos-arm64 | `target-agent` | `idr`, `config/<flavor>.json` |
+| `source-cli` | windows-x64, linux-x64, macos-arm64 | none | `idrs`, `idr_c_api`, `source-agent`, `config/<flavor>.json` |
 | `target-agent` | all three | none | `target-agent` |
 
 macOS builds are opt-in: set the repository variable `BUILD_MACOS` to `true`
@@ -65,7 +74,8 @@ and device identities live in `%APPDATA%` / the home folder and are never touche
 │   └── packages/<version>/         write-once; last 15 staging versions kept
 │       ├── <component>-<platform>.zip|.tar.gz
 │       ├── standalone/…  setup/{staging,stable}/…  SHA256SUMS  manifest.*
-├── stable/                         same shape, filled only by the Promote workflow
+├── stable/                         same shape (prod config), filled only by the Promote workflow
+├── .candidates/<version>.tgz       signed stable build of each staging version, last 15 (not served)
 └── .incoming/                      uploads in progress (not served)
 ```
 
@@ -79,8 +89,9 @@ or cancelled run leaves the live manifest as it was.
 | Path | Served by |
 |---|---|
 | `/api/*`, `/link*`, `/oauth/*`, `/portal/*`, `/.well-known/*` | billing API (unchanged) |
-| `/staging/download` | 308 to `/staging/download/` |
-| `/staging/download/*` | `idr-download` website container (Auth_repo/download-site) |
+| `/download`, `/staging/download` | 308 to the same path with `/` |
+| `/download/*` | `idr-download` website container, stable channel |
+| `/staging/download/*` | same container (Auth_repo/download-site), staging channel |
 | `/(staging\|stable)/manifest.*`, `…/packages/*`, `…/setup/*` | Caddy `file_server` from `/downloads`; packages cached as immutable |
 | everything else | billing portal SPA (unchanged) |
 
@@ -105,9 +116,10 @@ or cancelled run leaves the live manifest as it was.
 ## Promote to stable
 
 Actions → **Promote to stable** → enter a staging version (see
-`/staging/manifest.json`). It copies `staging/packages/<v>` to `stable/`, re-signs the
-manifest with `channel: stable` and publishes it at `/stable/manifest.json`. The
-stable Setup files (`/stable/setup/…`) read the stable channel.
+`/staging/manifest.json`). `vm-publish.sh promote` publishes the prod-config build CI
+stored for that version (`.candidates/<v>.tgz`, already signed) to `stable/`, and
+/download/ shows it. Versions built before the two-build change have no stored
+build and are refused. The stable Setup files (`/stable/setup/…`) read the stable channel.
 
 ## Versions
 

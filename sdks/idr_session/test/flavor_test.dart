@@ -32,6 +32,17 @@ void main() {
     expect(IdrFlavor.fromJson('staging', cfg('staging')).agentConsoleLogs, isFalse);
   });
 
+  test('shippedFlavor: the single config next to the exe, else null', () {
+    final tmp = Directory.systemTemp.createTempSync('flavor');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    expect(IdrFlavor.shippedFlavor(tmp), isNull);
+    final cfg = Directory('${tmp.path}/config')..createSync();
+    File('${cfg.path}/staging.json').writeAsStringSync('{}');
+    expect(IdrFlavor.shippedFlavor(tmp), 'staging');
+    File('${cfg.path}/prod.json').writeAsStringSync('{}');
+    expect(IdrFlavor.shippedFlavor(tmp), isNull, reason: 'two configs: no guess');
+  });
+
   test('acmeStaging follows dev unless the config sets it; shipped staging uses LE staging', () {
     expect(IdrFlavor.fromJson('dev', {'dev': true}).acmeStaging, isTrue);
     expect(IdrFlavor.fromJson('prod', {'dev': false}).acmeStaging, isFalse);

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Turn CI build artifacts into versioned release packages plus a manifest.
 
-  package.py build   --artifacts DIR --version V --channel staging --commit SHA --out DIR
-  package.py promote --manifest-dir DIR --channel stable
+  package.py build   --artifacts DIR --version V --channel staging|stable --commit SHA --out DIR
 
 `build` writes, under --out:
   packages/<V>/<component>-<platform>.zip|.tar.gz    installer components
@@ -11,8 +10,12 @@
   packages/<V>/SHA256SUMS                             every file above
   manifest.json, manifest.tsv                         (signed later by CI)
 
-Paths in the manifest are relative to the channel root (/staging/, /stable/),
-so promoting a version only copies packages/<V> and rewrites "channel".
+Paths in the manifest are relative to the channel root (/staging/, /stable/).
+CI runs `build` once per channel from the same artifacts: the code is the same,
+only the config inside the app packages differs (staging -> config/staging.json,
+stable -> config/prod.json). A release exe uses the one config next to it as its
+default flavor (sdks/idr_session flavor.dart), so staging downloads talk to the
+staging backend and stable downloads to prod.
 Components and dependencies mirror how the apps find their native pieces:
 `idr` and the Target GUI look for target-agent next to their own exe, `idrs`
 for idr_c_api and source-agent next to its exe. The installer puts every
@@ -47,6 +50,8 @@ SUMMARIES = {
 }
 # Downloadable on their own (website "individual apps"): everything they need in one folder.
 STANDALONE = {'target-cli': 'idr', 'target-gui': 'idr-target-app', 'source-cli': 'idrs'}
+FLAVOR = {'staging': 'staging', 'stable': 'prod'}
+CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
 
 
 def is_agent(rel: str) -> bool:
@@ -65,19 +70,21 @@ def files_of(folder: Path):
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file())
 
 
-def write_archive(dest: Path, folder: Path, rels, platform: str):
-    """Deterministic archive: .zip on Windows, .tar.gz (keeps modes) elsewhere."""
+def write_archive(dest: Path, folder: Path, rels, platform: str, config=None):
+    """Deterministic archive: .zip on Windows, .tar.gz (keeps modes) elsewhere.
+    config ({rel: bytes}) replaces every config/* file the artifact carries."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    items = [(r, (folder / r).read_bytes()) for r in rels if not (config and r.startswith('config/'))]
+    items = sorted(items + list((config or {}).items()))
     if platform.startswith('windows'):
         with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as z:
-            for rel in rels:
+            for rel, data in items:
                 info = zipfile.ZipInfo(rel, (2020, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_DEFLATED
-                z.writestr(info, (folder / rel).read_bytes())
+                z.writestr(info, data)
     else:
         with tarfile.open(dest, 'w:gz', format=tarfile.PAX_FORMAT) as t:
-            for rel in rels:
-                data = (folder / rel).read_bytes()
+            for rel, data in items:
                 info = tarfile.TarInfo(rel)
                 info.size, info.mode, info.mtime = len(data), unix_mode(rel), 1577836800
                 t.addfile(info, io.BytesIO(data))
@@ -99,6 +106,8 @@ def build(a):
     if pkg.exists():
         shutil.rmtree(pkg)
     components, standalone = [], []
+    flavor = FLAVOR[a.channel]
+    config = {f'config/{flavor}.json': (CONFIG_DIR / f'{flavor}.json').read_bytes()}
     for cid, name, kind, art, requires, plats in COMPONENTS:
         comp = {'id': cid, 'name': name, 'kind': kind, 'requires': requires,
                 'summary': SUMMARIES[cid], 'files': {}}
@@ -116,15 +125,16 @@ def build(a):
                 part = [r for r in rels if not is_agent(r)]
             if not part:
                 raise SystemExit(f'{cid} {plat}: no files in {src}')
+            cfg = config if kind == 'app' else None
             dest = pkg / f'{cid}-{plat}{ext(plat)}'
-            write_archive(dest, src, part, plat)
+            write_archive(dest, src, part, plat, cfg)
             comp['files'][plat] = entry(out, dest)
             if cid in STANDALONE:
                 if part == rels:  # nothing split off (idrs): the component is the standalone
                     alone['files'][plat] = comp['files'][plat]
                 else:
                     sdest = pkg / 'standalone' / f'{STANDALONE[cid]}-{plat}{ext(plat)}'
-                    write_archive(sdest, src, rels, plat)
+                    write_archive(sdest, src, rels, plat, cfg)
                     alone['files'][plat] = entry(out, sdest)
         components.append(comp)
         if cid in STANDALONE:
@@ -171,28 +181,16 @@ def write_manifests(out: Path, m):
     (out / 'manifest.tsv').write_text('\n'.join(lines) + '\n', newline='\n')
 
 
-def promote(a):
-    d = Path(a.manifest_dir)
-    m = json.loads((d / 'manifest.json').read_text())
-    m['channel'] = a.channel
-    m['published'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    write_manifests(d, m)
-
-
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
     b = sub.add_parser('build')
     b.add_argument('--artifacts', required=True)
     b.add_argument('--version', required=True)
-    b.add_argument('--channel', default='staging', choices=['staging', 'stable'])
+    b.add_argument('--channel', required=True, choices=list(FLAVOR))
     b.add_argument('--commit', default='')
     b.add_argument('--out', required=True)
-    p = sub.add_parser('promote')
-    p.add_argument('--manifest-dir', required=True)
-    p.add_argument('--channel', default='stable', choices=['staging', 'stable'])
-    a = ap.parse_args()
-    build(a) if a.cmd == 'build' else promote(a)
+    build(ap.parse_args())
 
 
 if __name__ == '__main__':
