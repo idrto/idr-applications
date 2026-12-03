@@ -2,6 +2,7 @@ import 'package:http/http.dart' as http;
 
 import '../auth/auth.dart';
 import '../crypto/idr_crypto.dart';
+import '../errors/exception.dart';
 import 'agent_token_client.dart';
 import 'token_refresher.dart';
 
@@ -57,6 +58,7 @@ class EntitlementManager {
     required String targetIdentityB64url,
     String? sessionCookie,
     Future<void> Function(EntitlementToken token)? onRefreshed,
+    void Function(IdrTargetException error)? onTrialExpired,
   }) {
     final crypto = _requireCrypto();
     final client = clientFor(crypto);
@@ -74,6 +76,7 @@ class EntitlementManager {
         return t;
       },
       onRefreshed: onRefreshed,
+      onTrialExpired: onTrialExpired,
     );
     if (entitlement != null) {
       _refresher!.start(entitlement!);

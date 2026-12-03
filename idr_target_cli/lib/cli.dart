@@ -40,6 +40,7 @@ Future<int> runIdrtCli(List<String> args) => (CliRunner(
           ..addCommand(ServicesCommand())
           ..addCommand(BillingCommand())
           ..addCommand(SubscribeCommand())
+          ..addCommand(TrialCommand())
           ..addCommand(TransferCommand())
           ..addCommand(CaCommand())
           ..addCommand(DoctorCommand())

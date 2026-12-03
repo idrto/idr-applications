@@ -8,9 +8,12 @@ import '../../ui/index.dart';
 import '../../widgets/common.dart';
 
 class ServicesSection extends StatefulWidget {
-  const ServicesSection({super.key, required this.controller});
+  const ServicesSection({super.key, required this.controller, this.onRegister});
 
   final TargetController controller;
+
+  /// Opens the registration form (shown while this device is no Target).
+  final VoidCallback? onRegister;
 
   @override
   State<ServicesSection> createState() => _ServicesSectionState();
@@ -64,6 +67,69 @@ class _ServicesSectionState extends State<ServicesSection> {
         : base;
   }
 
+  /// No Target yet: nothing to scan or add, one way forward.
+  Widget _notRegistered(TargetController c) {
+    final admin = c.isAdminMachine;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const IdrPageHeader(
+          title: 'Services',
+          subtitle: 'Manage services shared with approved Sources.',
+        ),
+        IdrCard(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+          child: Column(
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: IdrColors.blue50,
+                  borderRadius: BorderRadius.circular(IdrRadius.xl),
+                ),
+                child: const Icon(Icons.dns_outlined, size: 26, color: IdrColors.accent),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Register this device as a Target',
+                textAlign: TextAlign.center,
+                style: IdrText.display(size: 17),
+              ),
+              const SizedBox(height: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Text(
+                  admin
+                      ? 'This device is currently an Admin. Register it as a Target '
+                            'to publish local applications and services.'
+                      : 'Register it as a Target to publish local applications and services.',
+                  textAlign: TextAlign.center,
+                  style: IdrText.body(color: IdrColors.zinc500, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 20),
+              IdrButton(
+                label: 'Register as Target',
+                variant: IdrButtonVariant.primary,
+                size: IdrButtonSize.lg,
+                onPressed: c.busy ? null : widget.onRegister,
+              ),
+              if (admin) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Your existing Admin permissions will remain unchanged.',
+                  textAlign: TextAlign.center,
+                  style: IdrText.body(size: 12, color: IdrColors.zinc400),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   IdrServiceKind _kind(IdrServiceEntry s) {
     final n = '${s.name} ${s.label ?? ''}'.toLowerCase();
     if (n.contains('ollama') || n.contains('lmstudio') || n.contains('llama')) {
@@ -75,6 +141,7 @@ class _ServicesSectionState extends State<ServicesSection> {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    if (c.registration == null) return _notRegistered(c);
     final services = c.state.services;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

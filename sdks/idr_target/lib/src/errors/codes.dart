@@ -20,6 +20,9 @@ enum IdrTargetErrorCode {
   entitlementMissing('ENTITLEMENT_MISSING'),
   entitlementExpired('ENTITLEMENT_EXPIRED'),
   entitlementRevoked('ENTITLEMENT_REVOKED'),
+  /// Server-side trial ended (expired, converted without this machine, or
+  /// revoked). Billing answers the token mint with `trial_expired`.
+  trialExpired('TRIAL_EXPIRED'),
   quotaExceeded('QUOTA_EXCEEDED'),
   billingRequired('BILLING_REQUIRED'),
   billingUnavailable('BILLING_UNAVAILABLE'),

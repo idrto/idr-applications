@@ -4,6 +4,7 @@ import 'package:idr_target/idr_target.dart';
 import '../../target/target_controller.dart';
 import '../../ui/index.dart';
 import '../../widgets/common.dart';
+import 'approved_devices.dart';
 
 /// Enterprise org: zones (+ access policy, revoke), members, issued devices.
 class OrganizationSection extends StatefulWidget {
@@ -44,7 +45,7 @@ class _OrganizationSectionState extends State<OrganizationSection> {
         const SizedBox(height: 16),
         switch (_tab) {
           'members' => _MembersTab(controller: c),
-          'devices' => _DevicesTab(controller: c),
+          'devices' => IdrCard(child: ApprovedDevices(controller: c)),
           _ => _ZonesTab(controller: c),
         },
       ],
@@ -625,127 +626,6 @@ class _MembersTabState extends State<_MembersTab> {
           ),
         ],
       ],
-    );
-  }
-}
-
-class _DevicesTab extends StatefulWidget {
-  const _DevicesTab({required this.controller});
-
-  final TargetController controller;
-
-  @override
-  State<_DevicesTab> createState() => _DevicesTabState();
-}
-
-class _DevicesTabState extends State<_DevicesTab> {
-  List<Map<String, dynamic>>? _devices;
-  String? _error;
-
-  TargetController get c => widget.controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final d = await c.target.listCredentials();
-      if (mounted) {
-        setState(() {
-          _devices = d;
-          _error = null;
-        });
-      }
-    } catch (e) {
-      final text = describeError(e);
-      if (mounted) {
-        setState(
-          () => _error = text.contains('(403)')
-              ? 'Billing lists devices only for the organization owner (you are ${c.org?.role}).'
-              : text.contains('NOT_REGISTERED')
-              ? 'No machines are registered with billing yet. Approved devices appear here.'
-              : text,
-        );
-      }
-    }
-  }
-
-  Future<void> _revoke(Map<String, dynamic> d) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Revoke ${d['host'] ?? d['ski']}?'),
-        content: const Text(
-          'Its next session is denied and its seat is released.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Revoke'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    await c.revokeCredential('${d['ski']}');
-    await _load();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_error != null) {
-      return IdrAlert(
-        tone: IdrTone.info,
-        title: 'Devices unavailable',
-        message: _error,
-      );
-    }
-    final devices = _devices;
-    if (devices == null) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-    }
-    if (devices.isEmpty) {
-      return const IdrCard(
-        child: IdrEmpty(
-          icon: Icons.devices_other,
-          title: 'No devices yet',
-          description: 'Approved Targets and Sources appear here.',
-        ),
-      );
-    }
-    return IdrCard(
-      child: IdrTable(
-        columns: const ['Host', 'Kind', 'Status', 'Zone', ''],
-        rows: [
-          for (final d in devices)
-            IdrTableRow(
-              cells: [
-                Text('${d['host'] ?? '-'}'),
-                Text('${d['kind'] ?? '-'}'),
-                Text('${d['status'] ?? '-'}'),
-                Text('${d['zone'] ?? '(root)'}'),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: d['status'] == 'revoked'
-                      ? const SizedBox.shrink()
-                      : IdrButton(
-                          label: 'Revoke',
-                          variant: IdrButtonVariant.ghost,
-                          size: IdrButtonSize.xs,
-                          onPressed: c.busy ? null : () => _revoke(d),
-                        ),
-                ),
-              ],
-            ),
-        ],
-      ),
     );
   }
 }

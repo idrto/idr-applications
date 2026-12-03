@@ -83,6 +83,9 @@ class TargetController extends ChangeNotifier {
   bool booted = false;
   String? busyLabel;
   String? error;
+
+  /// SDK code of [error], when it came from the SDK (picks the banner action).
+  IdrTargetErrorCode? errorCode;
   TargetOrg? org;
   IdrLoginOptions? loginOptions;
   String? loginOptionsError;
@@ -104,6 +107,11 @@ class TargetController extends ChangeNotifier {
   IdrBusinessPlan? get plan => IdrBusinessPlan.fromPlanCode(user.planCode);
   bool get isAdminMachine => user.accountPath == 'rootAdmin';
   bool get covered => user.hasActivePlan;
+
+  /// Covered by a free trial, not a paid plan: billing actions buy the plan.
+  DateTime? get trialEndsAt => covered ? target.trialEndsAt : null;
+  DateTime? get renewsAt => covered ? target.renewsAt : null;
+  DateTime? get trialEndedAt => covered ? null : target.trialEndedAt;
   bool get awaitingApproval => state.enrollment.awaitingAdmin;
   bool get agentRunning =>
       state.agent == AgentRuntimeStatus.running ||
@@ -135,7 +143,7 @@ class TargetController extends ChangeNotifier {
       await _loadLocal();
       if (session == null) await loadLoginOptions();
     } catch (e) {
-      error = describeError(e);
+      _fail(e);
     }
     booted = true;
     notifyListeners();
@@ -184,7 +192,7 @@ class TargetController extends ChangeNotifier {
       await _loadLocal();
       if (session == null) await loadLoginOptions();
     } catch (e) {
-      error = describeError(e);
+      _fail(e);
     }
     notifyListeners();
   }
@@ -217,11 +225,12 @@ class TargetController extends ChangeNotifier {
     if (busy) return null;
     busyLabel = label;
     error = null;
+    errorCode = null;
     notifyListeners();
     try {
       return await body();
     } catch (e) {
-      error = describeError(e);
+      _fail(e);
       return null;
     } finally {
       busyLabel = null;
@@ -232,8 +241,14 @@ class TargetController extends ChangeNotifier {
   /// Rebuild listeners after a change made through [target] directly.
   void refresh() => notifyListeners();
 
+  void _fail(Object e) {
+    error = describeError(e);
+    errorCode = e is IdrTargetException ? e.code : null;
+  }
+
   void clearError() {
     error = null;
+    errorCode = null;
     notifyListeners();
   }
 
@@ -486,6 +501,44 @@ class TargetController extends ChangeNotifier {
     return bound;
   }
 
+  /// Create a new Enterprise or Service Provider entity (a billing
+  /// organization this user owns), then set it up exactly like joining it.
+  Future<void> createEntity(
+    IdrBusinessPlan plan, {
+    required String name,
+    required String slug,
+  }) async {
+    final problem = name.trim().isEmpty
+        ? 'Enter a name.'
+        : orgSlugProblem(slug);
+    if (problem != null) {
+      error = problem;
+      errorCode = null;
+      notifyListeners();
+      return;
+    }
+    final created = await run(
+      'Creating ${name.trim()}',
+      () => target.createOrganization(name: name, slug: slug),
+    );
+    if (created == null) return;
+    if (plan == IdrBusinessPlan.serviceProvider) {
+      await setupProvider(created);
+    } else {
+      await setupEnterprise(slug: created, brand: name);
+    }
+  }
+
+  /// A slug suggested from a name: what billing would store for it
+  /// (lowercase, spaces to hyphens), without characters addresses can't use.
+  static String slugFromName(String name) => name
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s+'), '-')
+      .replaceAll(RegExp(r'[^a-z0-9.-]'), '')
+      .replaceAll(RegExp(r'-{2,}'), '-')
+      .replaceAll(RegExp(r'^[-.]+|[-.]+$'), '');
+
   /// Billing slugs are names, domains or emails, never blank or spaced.
   static String? orgSlugProblem(String slug) {
     final s = slug.trim();
@@ -558,6 +611,9 @@ class TargetController extends ChangeNotifier {
   /// This machine holds a root or zone CA key.
   bool holdsCa = false;
 
+  /// Last export of a CA key here, or null (never).
+  DateTime? caLastBackupAt;
+
   /// Right after generating the root key: show the export step once.
   bool showBackupStep = false;
 
@@ -565,6 +621,7 @@ class TargetController extends ChangeNotifier {
     try {
       holdsCa = await target.holdsCa();
       caBackupDue = await target.needsCaBackup();
+      caLastBackupAt = await target.lastCaBackupAt();
       caRecovery =
           isAdminMachine && !_adminCaReady && await target.needsCaRecovery();
     } catch (_) {
@@ -624,9 +681,12 @@ class TargetController extends ChangeNotifier {
 
   // --- Billing -----------------------------------------------------------------
 
-  ({String subscribe, String manage}) get portalPaths => (
+  ({String subscribe, String manage, String trial}) get portalPaths => (
     subscribe: '/shop/${plan?.planCode ?? IdrBusinessPlan.personal.planCode}',
     manage: '/subscriptions',
+    // Free trial (no card): billing decides eligibility; owners start it there.
+    trial:
+        '/trial?product=IDR&plan=${plan?.planCode ?? IdrBusinessPlan.personal.planCode}',
   );
 
   /// Opens the portal (already signed in when possible). Returns the plain URL
@@ -645,6 +705,12 @@ class TargetController extends ChangeNotifier {
     final opened = await LoopbackAuthSessionLauncher.openSystemBrowser(url);
     return opened ? null : '$portalBaseUrl$path';
   }
+
+  /// Start the free trial here (no browser); setup continues when it covers.
+  Future<void> startTrial() => run('Starting your free trial', () async {
+    await target.startTrial(plan?.planCode ?? IdrBusinessPlan.personal.planCode);
+    if (covered) await finishSetup();
+  });
 
   Future<void> refreshSubscription() => run('Checking subscription', () async {
     await target.hydrateSubscription();
@@ -829,6 +895,7 @@ class TargetController extends ChangeNotifier {
       } else if (status == 'rejected') {
         await target.clearPendingTargetEnrollment();
         error = 'The admin rejected this machine. Register it again.';
+        errorCode = null;
         notifyListeners();
       }
     } catch (_) {
@@ -912,10 +979,12 @@ class TargetController extends ChangeNotifier {
   // --- Custom domains (idr provider domain) ------------------------------------
 
   Future<List<CustomDomain>?> domains() async {
+    // Domains belong to a registered Target: nothing to load (or fail) yet.
+    if (registration == null) return const [];
     try {
       return await target.customDomains();
     } catch (e) {
-      error = describeError(e);
+      _fail(e);
       notifyListeners();
       return null;
     }

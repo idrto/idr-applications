@@ -15,6 +15,56 @@ const _session = IdrAuthSession(
 );
 
 void main() {
+  group('BillingCommerceClient.fetchTrialCoverage', () {
+    BillingCommerceClient client(int status, Object body) => BillingCommerceClient(
+          apiBaseUrl: 'http://127.0.0.1:1',
+          httpClient: MockClient((request) async {
+            expect(request.url.path, '/api/v1/trials');
+            return http.Response(jsonEncode(body), status);
+          }),
+        );
+
+    test('a live IDR trial covers its plan', () async {
+      final covering = await client(200, {
+        'success': true,
+        'data': [
+          {'status': 'expired', 'planCode': 'idr_enterprise_bundle', 'endsAt': '2026-01-01T00:00:00Z'},
+          {'status': 'active', 'planCode': 'idr_personal_bundle', 'endsAt': '2026-12-10T00:00:00Z'},
+        ],
+      }).fetchTrialCoverage(_session);
+      expect(covering?.planCode, 'idr_personal_bundle');
+      expect(covering?.trialEndsAt, DateTime.utc(2026, 12, 10));
+    });
+
+    test('ended, foreign-plan or unsupported billing: not covered', () async {
+      expect(
+        await client(200, {
+          'success': true,
+          'data': [
+            {'status': 'converted', 'planCode': 'idr_personal_bundle'},
+            {'status': 'active', 'planCode': 'scomm_pro'},
+          ],
+        }).fetchTrialCoverage(_session),
+        isNull,
+      );
+      expect(await client(404, {}).fetchTrialCoverage(_session), isNull);
+    });
+
+    test('the last expired trial dates the Expired state', () async {
+      expect(
+        await client(200, {
+          'data': [
+            {'status': 'expired', 'endsAt': '2026-01-01T00:00:00Z'},
+            {'status': 'expired', 'endsAt': '2026-12-10T00:00:00Z'},
+            {'status': 'converted', 'endsAt': '2027-01-01T00:00:00Z'},
+          ],
+        }).fetchTrialEndedAt(_session),
+        DateTime.utc(2026, 12, 10),
+      );
+      expect(await client(500, {}).fetchTrialEndedAt(_session), isNull);
+    });
+  });
+
   group('BillingCommerceClient.fetchCovering', () {
     test('active Personal subscription is covering', () async {
       final client = BillingCommerceClient(
@@ -28,6 +78,7 @@ void main() {
                 {
                   'subscriptionStatus': 'active',
                   'plan': {'name': 'Personal Bundle'},
+                  'currentPeriodEnd': '2027-01-10T00:00:00Z',
                 },
               ],
             }),
@@ -38,6 +89,7 @@ void main() {
 
       final covering = await client.fetchCovering(_session);
       expect(covering?.planCode, 'idr_personal_bundle');
+      expect(covering?.renewsAt, DateTime.utc(2027, 1, 10));
     });
 
     test('no covering subscription returns null', () async {

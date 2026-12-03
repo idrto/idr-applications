@@ -64,10 +64,15 @@ class _SwitchDialogState extends State<_SwitchDialog> {
       );
 }
 
-/// Top-bar menu: the current profile, the others, new and rename. Nothing
-/// when the app runs without profiles (tests).
+/// Top-bar account and profile menu: the signed-in account, the profiles
+/// (switch, add, rename), and Sign out. Without profiles (tests) it shows
+/// the account part only.
 class ProfileSwitcher extends StatefulWidget {
-  const ProfileSwitcher({super.key});
+  const ProfileSwitcher({super.key, this.email, this.org, this.onSignOut});
+
+  final String? email;
+  final String? org;
+  final VoidCallback? onSignOut;
 
   @override
   State<ProfileSwitcher> createState() => _ProfileSwitcherState();
@@ -137,8 +142,6 @@ class ProfileSwitcher extends StatefulWidget {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 }
 
-String _initial(String label) => label.trim().isEmpty ? '?' : label.trim().characters.first.toUpperCase();
-
 class _ProfileSwitcherState extends State<ProfileSwitcher> {
   bool _open = false;
 
@@ -148,103 +151,126 @@ class _ProfileSwitcherState extends State<ProfileSwitcher> {
   Widget build(BuildContext context) {
     final host = ProfileScope.of(context);
     final current = host?.controller?.profile;
-    if (host == null || current == null) return const SizedBox.shrink();
+    if (current == null && widget.email == null) return const SizedBox.shrink();
     // The Material gives the button its rounded shape: the hover ink is
     // painted on it and clipped to it.
     return Material(
       color: _open ? IdrColors.blue50 : Colors.white,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: const BorderSide(color: IdrColors.zinc200),
+        borderRadius: BorderRadius.circular(IdrRadius.lg),
+        side: BorderSide(color: _open ? IdrColors.accent : IdrColors.zinc200),
       ),
-      child: _menu(context, host, current),
+      child: _menu(context, current == null ? null : host, current),
     );
   }
 
-  Widget _menu(BuildContext context, ProfileHost host, TargetProfile current) {
+  Widget _menu(BuildContext context, ProfileHost? host, TargetProfile? current) {
+    final email = widget.email;
     return PopupMenuButton<Object>(
-      tooltip: 'Switch profile',
+      tooltip: 'Account and profiles',
       onOpened: () => setState(() => _open = true),
       onCanceled: _closed,
       color: Colors.white,
       surfaceTintColor: Colors.transparent,
       elevation: 6,
       position: PopupMenuPosition.under,
-      constraints: const BoxConstraints.tightFor(width: 320),
-      menuPadding: const EdgeInsets.symmetric(vertical: 8),
+      constraints: const BoxConstraints.tightFor(width: 300),
+      menuPadding: const EdgeInsets.symmetric(vertical: 6),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(IdrRadius.xl),
         side: const BorderSide(color: IdrColors.zinc200),
       ),
       onSelected: (v) {
         _closed();
         switch (v) {
-          case TargetProfile x:
+          case TargetProfile x when host != null:
             ProfileSwitcher.switchProfile(context, host, x);
-          case 'new':
+          case 'new' when host != null:
             ProfileSwitcher._create(context, host);
-          case 'rename':
+          case 'rename' when host != null && current != null:
             ProfileSwitcher._rename(context, host, current);
           case 'ask':
-            host.forgetSwitchChoices();
+            host?.forgetSwitchChoices();
+          case 'signout':
+            widget.onSignOut?.call();
         }
       },
       itemBuilder: (_) => [
-        // Header: the button pops the menu with 'new', like an item would.
-        PopupMenuItem<Object>(
-          enabled: false,
-          height: 40,
-          padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
-          child: Builder(
-            builder: (menu) => Row(children: [
+        if (email != null) ...[
+          PopupMenuItem<Object>(
+            enabled: false,
+            height: 56,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(children: [
+              const _Tile(icon: Icons.person_outline, size: 36, round: true),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text('Profiles', style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc600)),
-              ),
-              TextButton.icon(
-                onPressed: () => Navigator.pop(menu, 'new'),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('New'),
-                style: TextButton.styleFrom(
-                  foregroundColor: IdrColors.accent,
-                  textStyle: IdrText.body(size: 13, weight: FontWeight.w600),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Signed-in account',
+                        style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc900)),
+                    Text(
+                      [email, ?widget.org].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                    ),
+                  ],
                 ),
               ),
             ]),
           ),
-        ),
-        for (final x in host.all)
+          const PopupMenuDivider(height: 9),
+        ],
+        if (host != null && current != null) ...[
           PopupMenuItem<Object>(
-            // The current row isn't a switch target; its ⋮ still works.
-            value: x.id == current.id ? null : x,
-            enabled: x.id != current.id,
-            height: 60,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: _ProfileRow(
-              profile: x,
-              current: x.id == current.id,
-              askAgain: host.hasRememberedSwitch,
-            ),
+            enabled: false,
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Text('PROFILES',
+                style: IdrText.body(size: 11, weight: FontWeight.w600, color: IdrColors.zinc400, letterSpacing: 0.6)),
           ),
+          for (final x in host.all)
+            PopupMenuItem<Object>(
+              // The current row isn't a switch target.
+              value: x.id == current.id ? null : x,
+              enabled: x.id != current.id,
+              height: 38,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: _ProfileRow(profile: x, current: x.id == current.id),
+            ),
+          _item('new', Icons.add, 'Add profile'),
+          const PopupMenuDivider(height: 9),
+          _item('rename', Icons.edit_outlined, 'Rename profile'),
+          if (host.hasRememberedSwitch)
+            _item('ask', Icons.settings_outlined, 'Ask again when switching'),
+        ],
+        if (widget.onSignOut != null)
+          _item('signout', Icons.logout, 'Sign out', color: IdrColors.red600),
       ],
       child: Padding(
         padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          CircleAvatar(
-            radius: 12,
-            backgroundColor: IdrColors.blue100,
-            child: Text(
-              _initial(current.label),
-              style: IdrText.body(size: 12, weight: FontWeight.w600, color: IdrColors.blue700),
-            ),
-          ),
+          const _Tile(icon: Icons.person_outline, size: 30),
           const SizedBox(width: 8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 160),
-            child: Text(
-              current.label,
-              overflow: TextOverflow.ellipsis,
-              style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc900),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(current == null ? 'Account' : 'Profile',
+                    style: IdrText.body(size: 11, color: IdrColors.zinc500, height: 1.2)),
+                Text(
+                  current?.label ?? email ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc900, height: 1.2),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 6),
@@ -257,66 +283,70 @@ class _ProfileSwitcherState extends State<ProfileSwitcher> {
       ),
     );
   }
+
+  static PopupMenuItem<Object> _item(String value, IconData icon, String label,
+          {Color color = IdrColors.zinc700}) =>
+      PopupMenuItem<Object>(
+        value: value,
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Row(children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 10),
+          Text(label, style: IdrText.body(size: 13, color: color)),
+        ]),
+      );
 }
 
-/// One profile in the menu: initial, label, and "Current profile" or the
-/// email. The current one is highlighted and has ⋮ (rename, ask again).
+/// Tinted square with a person icon: the account mark.
+class _Tile extends StatelessWidget {
+  const _Tile({required this.icon, required this.size, this.round = false});
+
+  final IconData icon;
+  final double size;
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: IdrColors.blue50,
+          borderRadius: BorderRadius.circular(round ? size / 2 : IdrRadius.lg),
+        ),
+        child: Icon(icon, size: size * 0.55, color: IdrColors.accent),
+      );
+}
+
+/// One profile in the menu: icon, label, and a check on the current one.
 class _ProfileRow extends StatelessWidget {
-  const _ProfileRow({required this.profile, required this.current, required this.askAgain});
+  const _ProfileRow({required this.profile, required this.current});
 
   final TargetProfile profile;
   final bool current;
-  final bool askAgain;
 
   @override
   Widget build(BuildContext context) {
-    final x = profile;
-    final initial = _initial(x.label);
-    final sub = current ? 'Current profile' : (x.email ?? 'Not signed in');
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 8, 0, 8),
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: current ? IdrColors.blue50 : null,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(IdrRadius.lg),
       ),
       child: Row(children: [
-        CircleAvatar(
-          radius: 17,
-          backgroundColor: current ? IdrColors.blue100 : IdrColors.zinc100,
-          child: Text(
-            initial,
-            style: IdrText.body(weight: FontWeight.w600, color: current ? IdrColors.blue700 : IdrColors.zinc800),
-          ),
-        ),
-        const SizedBox(width: 12),
+        Icon(Icons.layers_outlined, size: 16, color: current ? IdrColors.accent : IdrColors.zinc500),
+        const SizedBox(width: 10),
         Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(x.label,
-                  overflow: TextOverflow.ellipsis,
-                  style: IdrText.body(weight: FontWeight.w600, color: IdrColors.zinc900)),
-              Text(sub,
-                  overflow: TextOverflow.ellipsis,
-                  style: IdrText.body(size: 12, color: IdrColors.zinc500)),
-            ],
-          ),
+          child: Text(profile.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: IdrText.body(
+                  size: 13,
+                  weight: current ? FontWeight.w600 : FontWeight.w400,
+                  color: current ? IdrColors.accent : IdrColors.zinc800)),
         ),
-        if (current) ...[
-          const Icon(Icons.check, size: 18, color: IdrColors.accent),
-          PopupMenuButton<String>(
-            tooltip: 'Profile actions',
-            icon: const Icon(Icons.more_vert, size: 18, color: IdrColors.zinc600),
-            // Close the profiles menu too, handing it the choice.
-            onSelected: (v) => Navigator.pop(context, v),
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'rename', child: Text('Rename…')),
-              if (askAgain) const PopupMenuItem(value: 'ask', child: Text('Ask again when switching')),
-            ],
-          ),
-        ] else
-          const SizedBox(width: 8),
+        if (current) const Icon(Icons.check, size: 16, color: IdrColors.accent),
       ]),
     );
   }

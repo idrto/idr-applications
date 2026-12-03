@@ -44,6 +44,7 @@ class IdrTextField extends StatelessWidget {
     this.readOnly = false,
     this.mono = false,
     this.keyboardType,
+    this.suffix,
   }) : assert(
          controller == null || value == null,
          'Pass a controller or a value, not both.',
@@ -57,6 +58,9 @@ class IdrTextField extends StatelessWidget {
   final bool readOnly;
   final bool mono;
   final TextInputType? keyboardType;
+
+  /// At the end of the field, e.g. a show-password toggle.
+  final Widget? suffix;
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +76,10 @@ class IdrTextField extends StatelessWidget {
       keyboardType: keyboardType,
       style: style,
       cursorColor: IdrColors.accent,
-      decoration: idrInputDecoration(hint: hint, readOnly: readOnly),
+      decoration: idrInputDecoration(
+        hint: hint,
+        readOnly: readOnly,
+      ).copyWith(suffixIcon: suffix),
     );
   }
 }

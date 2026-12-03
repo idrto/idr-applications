@@ -3,14 +3,7 @@ import 'package:idr_target/idr_target.dart';
 
 import '../../target/target_controller.dart';
 import '../../ui/index.dart';
-
-/// What a pending request is, in words (same wording as `idr pending`).
-String requestLabel(EnrollmentRequest r) => switch (r.kind) {
-  'zone_authority' => 'Zone key for ${r.zone}',
-  'machine_source' =>
-    'Source ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}${r.target == null ? '' : ' for ${r.target}'}',
-  _ => 'Target ${r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!)}',
-};
+import 'approved_devices.dart';
 
 /// Pending enrollments an admin machine reviews (`idr <mode> pending|approve|reject`).
 class ApprovalsSection extends StatefulWidget {
@@ -28,6 +21,9 @@ class _ApprovalsSectionState extends State<ApprovalsSection> {
   Set<String> _keys = const {};
   String? _loadError;
   bool _loading = false;
+  int _devicesKey = 0;
+  String _tab = 'pending';
+  int? _approvedCount;
 
   TargetController get c => widget.controller;
 
@@ -49,6 +45,7 @@ class _ApprovalsSectionState extends State<ApprovalsSection> {
         setState(() {
           _pending = p;
           _keys = k;
+          _devicesKey++;
         });
       }
     } catch (e) {
@@ -59,93 +56,22 @@ class _ApprovalsSectionState extends State<ApprovalsSection> {
   }
 
   Future<void> _review(EnrollmentRequest r) async {
-    final enterprise = c.plan == IdrBusinessPlan.enterprise;
-    String zone = '';
-    final decision = await showIdrDialog<String>(
+    final decision = await showDialog<({String action, String zone})>(
       context: context,
-      title: 'Review request',
-      content: StatefulBuilder(
-        builder: (ctx, setLocal) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            IdrInfoGroup(
-              rows: [
-                IdrInfoRow(label: 'Request', value: Text(requestLabel(r))),
-                IdrInfoRow(
-                  label: 'Requested by',
-                  value: Text(
-                    r.requesterEmail.isEmpty ? '-' : r.requesterEmail,
-                  ),
-                ),
-                IdrInfoRow(label: 'Zone', value: Text(r.zone ?? '(root)')),
-                IdrInfoRow(
-                  label: 'Submitted',
-                  value: Text('${r.submittedAt.toLocal()}'.split('.').first),
-                ),
-                if (r.subjectSki != null)
-                  IdrInfoRow(
-                    label: 'Key SKI',
-                    value: Text(r.subjectSki!),
-                    mono: true,
-                  ),
-              ],
-            ),
-            if (enterprise &&
+      builder: (_) => ReviewRequestDialog(
+        request: r,
+        zones: c.plan == IdrBusinessPlan.enterprise &&
                 r.zone == null &&
-                !r.isZoneKey &&
-                _keys.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              IdrField(
-                label: 'Sign under zone',
-                child: IdrSelect<String>(
-                  value: zone,
-                  options: [
-                    const IdrOption(
-                      value: '',
-                      label: 'No zone (directly under the root)',
-                    ),
-                    for (final z in _keys) IdrOption(value: z, label: z),
-                  ],
-                  onChanged: (v) => setLocal(() => zone = v),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            const IdrAlert(
-              tone: IdrTone.warning,
-              title: 'Only approve machines you recognise',
-              message: 'Approving signs a certificate and takes one seat.',
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: IdrButton(
-                    label: 'Reject',
-                    variant: IdrButtonVariant.destructive,
-                    onPressed: () => Navigator.of(ctx).pop('reject'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: IdrButton(
-                    label: 'Approve',
-                    variant: IdrButtonVariant.primary,
-                    onPressed: () => Navigator.of(ctx).pop('approve'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+                !r.isZoneKey
+            ? _keys
+            : const {},
       ),
     );
-    if (decision == 'approve') {
-      await c.approve(r, zone: zone.isEmpty ? null : zone);
-    } else if (decision == 'reject') {
-      await c.reject(r);
+    if (decision == null) return;
+    if (decision.action == 'approve') {
+      await c.approve(r, zone: decision.zone.isEmpty ? null : decision.zone);
     } else {
-      return;
+      await c.reject(r);
     }
     await _load();
     widget.onChanged?.call();
@@ -156,66 +82,515 @@ class _ApprovalsSectionState extends State<ApprovalsSection> {
     final pending = _pending;
     final reg = c.registration;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         IdrPageHeader(
           title: 'Approvals',
-          subtitle: 'Machines and Sources waiting for your approval',
-          actions: IdrButton(
-            label: 'Refresh',
-            icon: Icons.refresh,
-            size: IdrButtonSize.sm,
-            loading: _loading,
-            onPressed: _loading ? null : _load,
+          subtitle: 'Manage device requests and access.',
+          actions: Tooltip(
+            message: 'Refresh',
+            child: IdrButton(
+              label: '',
+              icon: Icons.refresh,
+              size: IdrButtonSize.md,
+              loading: _loading,
+              onPressed: _loading ? null : _load,
+            ),
           ),
         ),
-        if (_loadError != null)
+        if (_loadError != null) ...[
           IdrAlert(
             tone: IdrTone.error,
             title: 'Could not load requests',
             message: _loadError,
           ),
-        if (pending != null && pending.isEmpty)
-          IdrCard(
-            child: IdrEmpty(
-              icon: Icons.verified_user_outlined,
-              title: 'No pending requests',
-              description: reg == null
-                  ? 'Nobody can enroll yet. Register this machine as a Target first.'
-                  : 'People appear here after they run: idrs enroll ${dnsFqhn(reg.verifiedFqhn)}'
-                        '${c.plan == IdrBusinessPlan.enterprise ? ' --org <org-slug>' : ''}',
-            ),
-          ),
-        if (pending != null && pending.isNotEmpty)
-          IdrCard(
-            child: IdrTable(
-              columns: const ['Request', 'Zone', 'Requester', 'Submitted', ''],
-              rows: [
-                for (final r in pending)
-                  IdrTableRow(
-                    onTap: c.busy ? null : () => _review(r),
-                    cells: [
-                      Text(requestLabel(r)),
-                      Text(r.zone ?? '(root)'),
-                      Text(r.requesterEmail.isEmpty ? '-' : r.requesterEmail),
-                      Text(
-                        '${r.submittedAt.toLocal()}'.split('.').first,
-                        style: IdrText.body(size: 12, color: IdrColors.zinc500),
-                      ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: IdrButton(
-                          label: 'Review',
-                          size: IdrButtonSize.xs,
-                          onPressed: c.busy ? null : () => _review(r),
+          const SizedBox(height: 12),
+        ],
+        IdrCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                child: IdrTabs(
+                  tabs: [
+                    IdrTab(
+                      id: 'pending',
+                      label: 'Pending requests',
+                      count: pending?.length,
+                    ),
+                    IdrTab(
+                      id: 'approved',
+                      label: 'Approved devices',
+                      count: _approvedCount,
+                    ),
+                  ],
+                  activeId: _tab,
+                  onChanged: (id) => setState(() => _tab = id),
+                ),
+              ),
+              // Both stay built: the Approved count shows on its tab, and a
+              // revoke there (a freed seat) refreshes Pending.
+              Offstage(
+                offstage: _tab != 'pending',
+                child: pending == null
+                    ? const Padding(
+                        padding: EdgeInsets.all(32),
+                        child: Center(
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
+                      )
+                    : pending.isEmpty
+                    ? IdrEmpty(
+                        icon: Icons.verified_user_outlined,
+                        title: 'No pending requests',
+                        description: reg == null
+                            ? 'Nobody can enroll yet. Register this machine as a Target first.'
+                            : 'People appear here after they run: idrs enroll ${dnsFqhn(reg.verifiedFqhn)}'
+                                  '${c.plan == IdrBusinessPlan.enterprise ? ' --org <org-slug>' : ''}',
+                      )
+                    : Column(
+                        children: [
+                          for (final (i, r) in pending.indexed) ...[
+                            if (i > 0)
+                              const Divider(height: 1, color: IdrColors.zinc200),
+                            _RequestRow(
+                              request: r,
+                              onReview: c.busy ? null : () => _review(r),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                  ),
+              ),
+              Offstage(
+                offstage: _tab != 'approved',
+                // Owners free a seat here (revoke an old device), then
+                // approve the replacement. Separate from trial conversion.
+                child: ApprovedDevices(
+                  key: ValueKey(_devicesKey),
+                  controller: c,
+                  machinesOnly: true,
+                  onChanged: _load,
+                  onCount: (n) {
+                    if (mounted && n != _approvedCount) {
+                      setState(() => _approvedCount = n);
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _kindName(EnrollmentRequest r) => switch (r.kind) {
+  'zone_authority' => 'Zone key',
+  'machine_source' => 'Source',
+  _ => 'Target',
+};
+
+/// "Source · Requests access to laptop" and the like.
+String _requestLine(EnrollmentRequest r) => switch (r.kind) {
+  'zone_authority' => 'Zone key · ${r.zone ?? 'root'}',
+  'machine_source' =>
+    'Source · ${r.target == null ? 'Requests access' : 'Requests access to ${shortDeviceName(r.target!)}'}',
+  _ => 'Target · Requests to join${r.zone == null ? '' : ' ${r.zone}'}',
+};
+
+/// "Just now", "5 min ago", "3 h ago", then the date.
+String _ago(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'Just now';
+  if (d.inHours < 1) return '${d.inMinutes} min ago';
+  if (d.inDays < 1) return '${d.inHours} h ago';
+  return _when(t);
+}
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/// "Today, 7:55 PM", "Yesterday, 9:02 AM", "Dec 1, 9:02 AM".
+String _when(DateTime utc) {
+  final t = utc.toLocal();
+  final now = DateTime.now();
+  final days = DateTime(now.year, now.month, now.day)
+      .difference(DateTime(t.year, t.month, t.day))
+      .inDays;
+  final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
+  final time = '$h:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'AM' : 'PM'}';
+  final day = switch (days) {
+    0 => 'Today',
+    1 => 'Yesterday',
+    _ => '${_months[t.month - 1]} ${t.day}',
+  };
+  return '$day, $time';
+}
+
+Widget _deviceTile(IconData icon, {double size = 44}) => Container(
+  width: size,
+  height: size,
+  decoration: BoxDecoration(
+    color: IdrColors.blue50,
+    borderRadius: BorderRadius.circular(IdrRadius.lg),
+  ),
+  child: Icon(icon, size: size * 0.45, color: IdrColors.accent),
+);
+
+class _RequestRow extends StatelessWidget {
+  const _RequestRow({required this.request, required this.onReview});
+
+  final EnrollmentRequest request;
+  final VoidCallback? onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = request;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          _deviceTile(kindIcon(r.kind)),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  r.hostLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: IdrText.display(size: 15),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _requestLine(r),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                ),
               ],
             ),
           ),
+          const SizedBox(width: 12),
+          Text(
+            _ago(r.submittedAt),
+            style: IdrText.body(size: 13, color: IdrColors.zinc500),
+          ),
+          const SizedBox(width: 14),
+          IdrButton(
+            label: 'Review',
+            variant: IdrButtonVariant.primary,
+            size: IdrButtonSize.md,
+            onPressed: onReview,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Review access request: who and what, identity details on demand, the
+/// warning, then Reject / Approve device. Pops `(action, zone)`.
+class ReviewRequestDialog extends StatefulWidget {
+  const ReviewRequestDialog({super.key, required this.request, this.zones = const {}});
+
+  final EnrollmentRequest request;
+
+  /// Enterprise: zone keys this machine can sign under (empty: no choice).
+  final Set<String> zones;
+
+  @override
+  State<ReviewRequestDialog> createState() => _ReviewRequestDialogState();
+}
+
+class _ReviewRequestDialogState extends State<ReviewRequestDialog> {
+  String _zone = '';
+  bool _details = false;
+
+  EnrollmentRequest get r => widget.request;
+
+  void _done(String action) =>
+      Navigator.pop(context, (action: action, zone: _zone));
+
+  Widget _row(String label, Widget value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(
+      children: [
+        Text(label, style: IdrText.body(size: 13, color: IdrColors.zinc500)),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: DefaultTextStyle(
+              style: IdrText.body(size: 13, color: IdrColors.zinc800),
+              textAlign: TextAlign.right,
+              child: value,
+            ),
+          ),
+        ),
       ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final email = r.requesterEmail;
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(IdrRadius.xl),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Review access request',
+                      style: IdrText.display(size: 17),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close, size: 18, color: IdrColors.zinc500),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  _deviceTile(kindIcon(r.kind), size: 48),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          r.hostLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: IdrText.display(size: 17),
+                        ),
+                        Text(
+                          r.isZoneKey ? 'Zone key' : '${_kindName(r)} device',
+                          style: IdrText.body(size: 13, color: IdrColors.zinc500),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    'Pending',
+                    style: IdrText.body(
+                      size: 12,
+                      weight: FontWeight.w600,
+                      color: IdrColors.amber600,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 28, color: IdrColors.zinc200),
+              if (r.target != null)
+                _row(
+                  'Requesting access to',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.laptop_outlined, size: 14, color: IdrColors.zinc600),
+                      const SizedBox(width: 4),
+                      Text(
+                        shortDeviceName(r.target!),
+                        style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc900),
+                      ),
+                    ],
+                  ),
+                ),
+              _row(
+                'Requested by',
+                Text(
+                  email.isEmpty ? 'Not provided' : email,
+                  style: email.isEmpty
+                      ? IdrText.body(size: 13, color: IdrColors.zinc500)
+                      : null,
+                ),
+              ),
+              _row('Requested at', Text(_when(r.submittedAt))),
+              _row(
+                'Device seats required',
+                Text(
+                  r.isZoneKey ? 'None' : '1 seat',
+                  style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc900),
+                ),
+              ),
+              if (widget.zones.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                IdrField(
+                  label: 'Sign under zone',
+                  child: IdrSelect<String>(
+                    value: _zone,
+                    options: [
+                      const IdrOption(
+                        value: '',
+                        label: 'No zone (directly under the root)',
+                      ),
+                      for (final z in widget.zones) IdrOption(value: z, label: z),
+                    ],
+                    onChanged: (v) => setState(() => _zone = v),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              _IdentityDetails(
+                request: r,
+                open: _details,
+                onToggle: () => setState(() => _details = !_details),
+              ),
+              const SizedBox(height: 12),
+              const IdrAlert(
+                tone: IdrTone.warning,
+                title: 'Only approve devices you recognise',
+                message:
+                    'Approval issues a certificate and uses one device seat. '
+                    'Verify the device identity before approving.',
+              ),
+              const Divider(height: 32, color: IdrColors.zinc200),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  _RejectButton(onPressed: () => _done('reject')),
+                  const SizedBox(width: 10),
+                  IdrButton(
+                    label: 'Approve device',
+                    icon: Icons.check,
+                    variant: IdrButtonVariant.primary,
+                    size: IdrButtonSize.lg,
+                    onPressed: () => _done('approve'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Outlined, red text: a clear but secondary choice.
+class _RejectButton extends StatelessWidget {
+  const _RejectButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton(
+    onPressed: onPressed,
+    style: OutlinedButton.styleFrom(
+      foregroundColor: IdrColors.red600,
+      side: const BorderSide(color: IdrColors.red200),
+      minimumSize: const Size(0, 36),
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(IdrRadius.sm),
+      ),
+      textStyle: IdrText.body(weight: FontWeight.w600),
+    ),
+    child: const Text('Reject'),
+  );
+}
+
+/// Collapsible: full address, zone, Key SKI, request ID.
+class _IdentityDetails extends StatelessWidget {
+  const _IdentityDetails({
+    required this.request,
+    required this.open,
+    required this.onToggle,
+  });
+
+  final EnrollmentRequest request;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = request;
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: IdrColors.zinc200),
+        borderRadius: BorderRadius.circular(IdrRadius.lg),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(IdrRadius.lg),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  const Icon(Icons.fingerprint, size: 18, color: IdrColors.zinc500),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Device identity details',
+                      style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc700),
+                    ),
+                  ),
+                  Icon(
+                    open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                    size: 18,
+                    color: IdrColors.zinc500,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (open)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+              child: IdrInfoGroup(
+                rows: [
+                  IdrInfoRow(
+                    label: 'Address',
+                    value: SelectableText(
+                      r.verifiedFqhn == null ? r.hostLabel : dnsFqhn(r.verifiedFqhn!),
+                    ),
+                    mono: true,
+                  ),
+                  if (r.target != null)
+                    IdrInfoRow(
+                      label: 'For Target',
+                      value: SelectableText(dnsFqhn(r.target!)),
+                      mono: true,
+                    ),
+                  IdrInfoRow(label: 'Zone', value: Text(r.zone ?? '(root)')),
+                  if (r.subjectSki != null)
+                    IdrInfoRow(
+                      label: 'Key SKI',
+                      value: SelectableText(r.subjectSki!),
+                      mono: true,
+                    ),
+                  IdrInfoRow(
+                    label: 'Request ID',
+                    value: SelectableText(r.id),
+                    mono: true,
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

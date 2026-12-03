@@ -39,6 +39,15 @@ abstract final class IdrTargetErrorMessages {
       'Your entitlement has expired. Check billing, then try again.';
   static const entitlementRevoked =
       'Your entitlement was revoked. Contact your admin.';
+  static const trialExpired = 'Trial ended. Upgrade to reconnect.';
+
+  /// [trialExpired] plus why, from the mint's `details.detail`.
+  static String trialEnded(String? detail) => switch (detail) {
+        'converted' =>
+          '$trialExpired This machine was not kept when the trial was converted.',
+        'revoked' => '$trialExpired The trial was revoked.',
+        _ => trialExpired,
+      };
   static const quotaExceeded =
       'This plan has no remaining device seats. Buy another seat bundle, then try again.';
 
@@ -168,6 +177,8 @@ abstract final class IdrTargetErrorMessages {
         return entitlementExpired;
       case IdrTargetErrorCode.entitlementRevoked:
         return entitlementRevoked;
+      case IdrTargetErrorCode.trialExpired:
+        return trialExpired;
       case IdrTargetErrorCode.quotaExceeded:
         return quotaExceeded;
       case IdrTargetErrorCode.billingRequired:

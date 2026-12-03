@@ -61,3 +61,65 @@ Future<T?> showIdrDialog<T>({
     },
   );
 }
+
+/// Dialog frame: title, ×, optional line, body, divider, actions on the right.
+class IdrFormDialog extends StatelessWidget {
+  const IdrFormDialog({
+    super.key,
+    required this.title,
+    required this.body,
+    required this.actions,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> body;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    backgroundColor: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(IdrRadius.xl)),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(title, style: IdrText.display(size: 17))),
+                IconButton(
+                  tooltip: 'Close',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, size: 18, color: IdrColors.zinc500),
+                ),
+              ],
+            ),
+            if (subtitle != null) ...[
+              const SizedBox(height: 4),
+              Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
+            ],
+            const SizedBox(height: 14),
+            ...body,
+            const Divider(height: 32, color: IdrColors.zinc200),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                for (final (i, a) in actions.indexed) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  a,
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}

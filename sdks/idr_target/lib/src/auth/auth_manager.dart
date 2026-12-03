@@ -143,6 +143,18 @@ class AuthManager {
     }
   }
 
+  /// Create an organization the signed-in user owns; returns its slug.
+  Future<String> createOrganization({
+    required String name,
+    required String slug,
+  }) async {
+    try {
+      return await _client.createOrganization(name: name, slug: slug);
+    } on BillingAuthException catch (e) {
+      throw _toTarget(e, IdrTargetErrorCode.authInvalid);
+    }
+  }
+
   Future<List<OrgMember>> listOrganizationMembers() =>
       _org(() => _client.listOrganizationMembers());
 

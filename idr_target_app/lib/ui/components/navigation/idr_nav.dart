@@ -132,10 +132,18 @@ class IdrSideNav extends StatelessWidget {
     this.subtitle,
     this.footer,
     this.width = 176,
+    this.icon,
+    this.dot,
   });
 
   final String title;
   final String? subtitle;
+
+  /// Shown before [title], e.g. the device.
+  final IconData? icon;
+
+  /// Status dot before [subtitle].
+  final Color? dot;
   final List<Widget> children;
   final Widget? footer;
   final double width;
@@ -163,12 +171,51 @@ class IdrSideNav extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: IdrText.display(size: 12)),
-                    if (subtitle != null)
-                      Text(
-                        subtitle!,
-                        style: IdrText.body(size: 10, color: IdrColors.zinc400),
+                    Row(
+                      children: [
+                        if (icon != null) ...[
+                          Icon(icon, size: 18, color: IdrColors.zinc800),
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: IdrText.display(size: 14),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          if (dot != null) ...[
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: dot,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Expanded(
+                            child: Text(
+                              subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: IdrText.body(
+                                size: 12,
+                                color: IdrColors.zinc500,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
+                    ],
                   ],
                 ),
               ),

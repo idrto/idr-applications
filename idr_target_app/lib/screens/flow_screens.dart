@@ -6,7 +6,7 @@ import '../ui/index.dart';
 import '../widgets/common.dart';
 import 'ca_backup_screens.dart';
 
-const _steps = ['Sign in', 'Mode', 'Billing', 'Register'];
+const _steps = ['Sign in', 'Mode', 'Activation', 'Register'];
 
 class SplashScreen extends StatelessWidget {
   const SplashScreen({super.key});
@@ -19,7 +19,7 @@ class SplashScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            IdrMark(size: 48),
+            IdrLogo(size: 56),
             SizedBox(height: 20),
             SizedBox(
               width: 20,
@@ -44,17 +44,34 @@ class SignInScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final options = controller.loginOptions;
     final providers = options?.actionableProviders ?? const [];
+    final names = [for (final p in providers) _providerName(p)].join(' or ');
     return FlowScaffold(
       controller: controller,
-      title: 'Sign in to IDR',
-      subtitle: 'Publish services from this machine to approved devices.',
+      title: 'Welcome to IDR',
+      subtitle:
+          'Connect your devices and securely access your services from anywhere.',
       steps: _steps,
       step: 0,
       maxWidth: 420,
+      centered: true,
+      leading: Container(
+        width: 56,
+        height: 56,
+        decoration: BoxDecoration(
+          color: IdrColors.blue50,
+          borderRadius: BorderRadius.circular(IdrRadius.xl),
+        ),
+        child: const Icon(
+          Icons.account_tree_outlined,
+          color: IdrColors.accent,
+          size: 26,
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (controller.loginOptionsError != null) ...[
+          const SizedBox(height: 8),
+          if (controller.loginOptionsError != null)
             IdrAlert(
               tone: IdrTone.error,
               title: 'Cannot reach the sign-in service',
@@ -64,8 +81,8 @@ class SignInScreen extends StatelessWidget {
                 size: IdrButtonSize.sm,
                 onPressed: () => controller.loadLoginOptions(force: true),
               ),
-            ),
-          ] else if (options == null)
+            )
+          else if (options == null)
             const Center(child: CircularProgressIndicator(strokeWidth: 2))
           else if (providers.isEmpty)
             IdrAlert(
@@ -80,24 +97,60 @@ class SignInScreen extends StatelessWidget {
               ),
             )
           else
-            for (final p in providers) ...[
-              IdrButton(
-                label: 'Continue with ${_providerName(p)}',
-                variant: IdrButtonVariant.primary,
-                size: IdrButtonSize.lg,
-                expand: true,
-                loading: controller.busy,
-                onPressed: controller.busy ? null : controller.signIn,
-              ),
-              const SizedBox(height: 8),
-            ],
-          if (controller.busy)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                'Finish signing in in your browser, then return here.',
-                textAlign: TextAlign.center,
-                style: IdrText.body(size: 12, color: IdrColors.zinc500),
+            IdrCard(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Sign in to get started',
+                    textAlign: TextAlign.center,
+                    style: IdrText.display(size: 17),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Use your $names account to continue.',
+                    textAlign: TextAlign.center,
+                    style: IdrText.body(size: 13, color: IdrColors.zinc500),
+                  ),
+                  const SizedBox(height: 20),
+                  for (final (i, p) in providers.indexed) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    IdrButton(
+                      label: 'Continue with ${_providerName(p)}',
+                      // Google's mark needs a light button (brand rules).
+                      leading: p == IdrAuthProvider.google
+                          ? const GoogleLogo()
+                          : null,
+                      variant: IdrButtonVariant.secondary,
+                      size: IdrButtonSize.lg,
+                      expand: true,
+                      loading: controller.busy,
+                      onPressed: controller.busy ? null : controller.signIn,
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.verified_user_outlined,
+                        size: 14,
+                        color: IdrColors.zinc500,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          controller.busy
+                              ? 'Finish signing in in your browser, then return here.'
+                              : 'Secure sign-in',
+                          textAlign: TextAlign.center,
+                          style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           const SizedBox(height: 20),
@@ -123,8 +176,10 @@ class SignInScreen extends StatelessWidget {
   };
 }
 
-/// Choose Personal / Enterprise / Service Provider and set it up
-/// (`idr personal|enterprise|provider setup`).
+/// Step 2, Mode: pick Personal / Enterprise / Service Provider (one
+/// Continue). Personal goes straight on; the other two first create or join
+/// their entity (billing organization) on a second view, still step 2.
+/// Activation is skipped when the account or entity is already covered.
 class ModeScreen extends StatefulWidget {
   const ModeScreen({super.key, required this.controller});
 
@@ -134,180 +189,502 @@ class ModeScreen extends StatefulWidget {
   State<ModeScreen> createState() => _ModeScreenState();
 }
 
+const _modeCards = {
+  IdrBusinessPlan.personal: (
+    Icons.devices_outlined,
+    'Connect and securely access your own devices.',
+    r'$10 / year',
+  ),
+  IdrBusinessPlan.enterprise: (
+    Icons.apartment_outlined,
+    'Manage devices and access across your organization.',
+    r'From $50 / year',
+  ),
+  IdrBusinessPlan.serviceProvider: (
+    Icons.dns_outlined,
+    'Provide secure access to services for your customers.',
+    'Per Target seat',
+  ),
+};
+
 class _ModeScreenState extends State<ModeScreen> {
-  late IdrBusinessPlan? _plan = widget.controller.plan;
-  final _slug = TextEditingController();
-  final _brand = TextEditingController();
-  String _role = 'auto';
+  late IdrBusinessPlan _plan = widget.controller.plan ?? IdrBusinessPlan.personal;
+
+  /// Set after Continue on Enterprise / Service Provider: shows entity setup.
+  IdrBusinessPlan? _entityFor;
 
   TargetController get c => widget.controller;
 
-  @override
-  void dispose() {
-    _slug.dispose();
-    _brand.dispose();
-    super.dispose();
+  Future<void> _continue() async {
+    if (_plan == IdrBusinessPlan.personal) {
+      await c.setupPersonal();
+    } else {
+      setState(() => _entityFor = _plan);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    const blurbs = {
-      IdrBusinessPlan.personal: (
-        'Use my own devices',
-        'Your email is your account. The first machine becomes the admin and approves your other machines.',
-        'laptop--you-40example-2ecom.idr.to',
-      ),
-      IdrBusinessPlan.enterprise: (
-        'Manage an organization',
-        'An organization pays. A root admin machine approves devices and issues zone certificates.',
-        'host--brand.idr.to',
-      ),
-      IdrBusinessPlan.serviceProvider: (
-        "Run Targets for customers",
-        'Pay per Target seat. Each machine serves one customer tenant, with optional custom domains.',
-        'host--provider.idr.to',
-      ),
-    };
+    final entity = _entityFor;
+    if (entity != null) {
+      return _EntitySetup(
+        controller: c,
+        plan: entity,
+        onBack: () => setState(() => _entityFor = null),
+      );
+    }
     return FlowScaffold(
       controller: c,
-      title: 'How will you use this machine?',
-      subtitle: 'You can change this until the machine is registered.',
+      title: 'How will you use IDR?',
+      subtitle: 'Select a mode to get started.',
       steps: _steps,
       step: 1,
       maxWidth: 760,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          IdrStatGrid(
-            columns: 3,
-            children: [
-              for (final e in blurbs.entries)
-                ChoiceCard(
-                  title: e.value.$1,
-                  body: e.value.$2,
-                  footnote: e.value.$3,
-                  selected: _plan == e.key,
-                  onTap: c.busy ? null : () => setState(() => _plan = e.key),
-                ),
-            ],
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, e) in _modeCards.entries.indexed) ...[
+                  if (i > 0) const SizedBox(width: 12),
+                  Expanded(
+                    child: _ModeCard(
+                      icon: e.value.$1,
+                      title: e.key.title,
+                      body: e.value.$2,
+                      price: e.value.$3,
+                      selected: _plan == e.key,
+                      onTap: c.busy ? null : () => setState(() => _plan = e.key),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
           const SizedBox(height: 24),
-          if (_plan != null) _form(_plan!),
+          IdrButton(
+            label: 'Continue',
+            variant: IdrButtonVariant.primary,
+            size: IdrButtonSize.lg,
+            expand: true,
+            loading: c.busy,
+            onPressed: c.busy ? null : _continue,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'You can change your selection before registering.',
+            textAlign: TextAlign.center,
+            style: IdrText.body(size: 12, color: IdrColors.zinc500),
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: IdrColors.zinc200),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: IdrButton(
+              label: 'Sign out',
+              variant: IdrButtonVariant.ghost,
+              size: IdrButtonSize.sm,
+              onPressed: c.busy ? null : c.signOut,
+            ),
+          ),
         ],
       ),
     );
   }
+}
 
-  Widget _form(IdrBusinessPlan plan) {
-    final valid = TargetController.orgSlugProblem(_slug.text) == null;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+/// Radio dot: accent ring + dot when selected, grey ring otherwise.
+class _RadioDot extends StatelessWidget {
+  const _RadioDot({required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 16,
+      height: 16,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: selected ? IdrColors.accent : IdrColors.zinc300,
+          width: selected ? 5 : 1.5,
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared look of a selectable option: white, zinc200 border; selected is
+/// blue50 with an accent border.
+class _Selectable extends StatelessWidget {
+  const _Selectable({
+    required this.selected,
+    required this.onTap,
+    required this.child,
+  });
+
+  final bool selected;
+  final VoidCallback? onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(IdrRadius.xl);
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: selected ? IdrColors.blue50 : IdrColors.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: selected ? IdrColors.accent : IdrColors.zinc200,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeCard extends StatelessWidget {
+  const _ModeCard({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.price,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final String price;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Selectable(
+      selected: selected,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${plan.title} setup', style: IdrText.display(size: 18)),
-            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: selected ? IdrColors.blue100 : IdrColors.zinc100,
+                    borderRadius: BorderRadius.circular(IdrRadius.lg),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 18,
+                    color: selected ? IdrColors.accent : IdrColors.zinc600,
+                  ),
+                ),
+                const Spacer(),
+                _RadioDot(selected: selected),
+              ],
+            ),
+            const SizedBox(height: 14),
             Text(
-              plan.priceHint,
-              style: IdrText.body(size: 12, color: IdrColors.zinc500),
+              title,
+              style: IdrText.body(
+                size: 14,
+                weight: FontWeight.w600,
+                color: IdrColors.zinc900,
+              ),
             ),
+            const SizedBox(height: 6),
+            Text(
+              body,
+              style: IdrText.body(
+                size: 12,
+                color: IdrColors.zinc500,
+                height: 1.4,
+              ),
+            ),
+            const Spacer(),
             const SizedBox(height: 16),
-            if (plan != IdrBusinessPlan.personal) ...[
-              IdrField(
-                label: 'Organization slug',
-                required: true,
-                hint: 'Copy it from the billing portal (e.g. acme).',
-                child: IdrTextField(
-                  controller: _slug,
-                  hint: 'acme',
-                  onChanged: (_) => setState(() {}),
-                ),
+            const Divider(height: 1, color: IdrColors.zinc200),
+            const SizedBox(height: 12),
+            Text(
+              price,
+              style: IdrText.body(
+                size: 13,
+                weight: FontWeight.w600,
+                color: IdrColors.zinc900,
               ),
-              const SizedBox(height: 12),
-            ],
-            if (plan == IdrBusinessPlan.enterprise) ...[
-              IdrField(
-                label: 'This machine will',
-                hint: 'Auto: the owner\'s first machine becomes the admin.',
-                child: IdrSelect<String>(
-                  value: _role,
-                  options: const [
-                    IdrOption(value: 'auto', label: 'Decide automatically'),
-                    IdrOption(
-                      value: 'admin',
-                      label: 'Admin: approve devices, hold the org CA',
-                    ),
-                    IdrOption(value: 'target', label: 'Target: serve services'),
-                  ],
-                  onChanged: (v) => setState(() => _role = v),
-                ),
-              ),
-              const SizedBox(height: 12),
-              IdrField(
-                label: 'Brand name',
-                hint: 'Optional. Defaults to the organization name.',
-                child: IdrTextField(controller: _brand, hint: 'Acme'),
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (plan == IdrBusinessPlan.personal)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: IdrAlert(
-                  tone: IdrTone.info,
-                  title: 'First machine is the admin',
-                  message: 'If this email already has an admin machine, this one joins it and waits for approval.',
-                ),
-              ),
-            IdrButton(
-              label: 'Continue',
-              variant: IdrButtonVariant.primary,
-              size: IdrButtonSize.lg,
-              expand: true,
-              loading: c.busy,
-              onPressed: c.busy || (plan != IdrBusinessPlan.personal && !valid)
-                  ? null
-                  : () => _submit(plan),
             ),
-            if (c.plan != null) ...[
-              const SizedBox(height: 8),
-              IdrButton(
-                label: 'Choose a different mode',
-                variant: IdrButtonVariant.ghost,
-                expand: true,
-                onPressed: c.busy
-                    ? null
-                    : () async {
-                        await c.changeMode();
-                        setState(() => _plan = null);
-                      },
-              ),
-            ],
           ],
         ),
       ),
     );
   }
+}
 
-  Future<void> _submit(IdrBusinessPlan plan) {
-    return switch (plan) {
-      IdrBusinessPlan.personal => c.setupPersonal(),
-      IdrBusinessPlan.enterprise => c.setupEnterprise(
-        slug: _slug.text,
-        admin: switch (_role) {
-          'admin' => true,
-          'target' => false,
-          _ => null,
-        },
-        brand: _brand.text,
+/// Step 2 for Enterprise / Service Provider: create a new entity or join an
+/// existing one by its slug. Joining keeps every existing rule (owner or
+/// admin to register, first owner machine becomes the admin).
+class _EntitySetup extends StatefulWidget {
+  const _EntitySetup({
+    required this.controller,
+    required this.plan,
+    required this.onBack,
+  });
+
+  final TargetController controller;
+  final IdrBusinessPlan plan;
+  final VoidCallback onBack;
+
+  @override
+  State<_EntitySetup> createState() => _EntitySetupState();
+}
+
+class _EntitySetupState extends State<_EntitySetup> {
+  final _name = TextEditingController();
+  final _slug = TextEditingController();
+  bool _create = true;
+
+  /// The slug follows the name until the user edits it.
+  bool _slugEdited = false;
+
+  TargetController get c => widget.controller;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _slug.dispose();
+    super.dispose();
+  }
+
+  bool get _valid =>
+      TargetController.orgSlugProblem(_slug.text) == null &&
+      (!_create || _name.text.trim().isNotEmpty);
+
+  Future<void> _submit() async {
+    final provider = widget.plan == IdrBusinessPlan.serviceProvider;
+    if (_create) {
+      await c.createEntity(widget.plan, name: _name.text, slug: _slug.text);
+    } else if (provider) {
+      await c.setupProvider(_slug.text);
+    } else {
+      await c.setupEnterprise(slug: _slug.text);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = widget.plan == IdrBusinessPlan.serviceProvider;
+    final slug = _slug.text.trim().toLowerCase();
+    final slugProblem = slug.isEmpty
+        ? null
+        : TargetController.orgSlugProblem(_slug.text);
+    return FlowScaffold(
+      controller: c,
+      title: provider ? 'Set up your service provider' : 'Set up your organization',
+      subtitle: 'Create a new entity or connect to an existing one.',
+      steps: _steps,
+      step: 1,
+      maxWidth: 520,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _OptionRow(
+            icon: Icons.add_circle_outline,
+            title: provider ? 'Create a provider' : 'Create an organization',
+            body: 'Set up a new entity.',
+            selected: _create,
+            onTap: c.busy ? null : () => setState(() => _create = true),
+          ),
+          const SizedBox(height: 8),
+          _OptionRow(
+            icon: Icons.group_outlined,
+            title: provider ? 'Join a provider' : 'Join an organization',
+            body: 'Connect this device to an existing entity.',
+            selected: !_create,
+            onTap: c.busy ? null : () => setState(() => _create = false),
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: IdrColors.zinc200),
+          const SizedBox(height: 16),
+          if (_create) ...[
+            IdrField(
+              label: provider ? 'Provider name' : 'Organization name',
+              child: IdrTextField(
+                controller: _name,
+                hint: 'e.g. Acme Technologies',
+                onChanged: (v) => setState(() {
+                  if (!_slugEdited) {
+                    _slug.text = TargetController.slugFromName(v);
+                  }
+                }),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          IdrField(
+            label: 'Entity slug',
+            hint: _create
+                ? 'This unique identifier will be used in your IDR addresses. It cannot be changed later.'
+                : 'Ask the owner for it, or copy it from the billing portal.',
+            child: IdrTextField(
+              controller: _slug,
+              hint: 'acme-technologies',
+              mono: true,
+              onChanged: (_) => setState(() => _slugEdited = true),
+            ),
+          ),
+          if (slugProblem != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              slugProblem,
+              style: IdrText.body(size: 12, color: IdrColors.red700),
+            ),
+          ],
+          if (slug.isNotEmpty && slugProblem == null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: IdrColors.zinc50,
+                border: Border.all(color: IdrColors.zinc200),
+                borderRadius: BorderRadius.circular(IdrRadius.lg),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Example device address',
+                    style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    dnsFqhn('laptop--$slug.idr.to'),
+                    overflow: TextOverflow.ellipsis,
+                    style: IdrText.mono(size: 12, color: IdrColors.accent),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 20),
+          IdrButton(
+            label: 'Continue',
+            variant: IdrButtonVariant.primary,
+            size: IdrButtonSize.lg,
+            expand: true,
+            loading: c.busy,
+            onPressed: c.busy || !_valid ? null : _submit,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              IdrButton(
+                label: 'Change mode',
+                icon: Icons.arrow_back,
+                variant: IdrButtonVariant.ghost,
+                size: IdrButtonSize.sm,
+                onPressed: c.busy ? null : widget.onBack,
+              ),
+              const Spacer(),
+              IdrButton(
+                label: 'Sign out',
+                variant: IdrButtonVariant.ghost,
+                size: IdrButtonSize.sm,
+                onPressed: c.busy ? null : c.signOut,
+              ),
+            ],
+          ),
+        ],
       ),
-      IdrBusinessPlan.serviceProvider => c.setupProvider(_slug.text),
-    };
+    );
   }
 }
 
-/// Subscription gate: checkout in the billing portal, then confirm here.
+/// One create/join choice: icon, title, one line, radio on the right.
+class _OptionRow extends StatelessWidget {
+  const _OptionRow({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Selectable(
+      selected: selected,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected ? IdrColors.accent : IdrColors.zinc500,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    overflow: TextOverflow.ellipsis,
+                    style: IdrText.body(
+                      size: 14,
+                      weight: FontWeight.w600,
+                      color: IdrColors.zinc900,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    body,
+                    overflow: TextOverflow.ellipsis,
+                    style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            _RadioDot(selected: selected),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Activation: a free trial (when Billing offers one) or the paid plan.
+/// One primary action; checkout in the browser is checked again when the
+/// app comes back to the front (and on "Check again").
 class BillingScreen extends StatefulWidget {
   const BillingScreen({super.key, required this.controller});
 
@@ -317,14 +694,67 @@ class BillingScreen extends StatefulWidget {
   State<BillingScreen> createState() => _BillingScreenState();
 }
 
+/// Three short points per plan (the full list lives on the portal).
+List<String> _planHighlights(IdrBusinessPlan plan) => switch (plan) {
+  IdrBusinessPlan.personal => const [
+    'Up to 5 machines',
+    'Secure *.idr.to addresses',
+    'Private access to your devices',
+  ],
+  IdrBusinessPlan.enterprise => const [
+    'Your company name as the org id',
+    'Admins approve every machine',
+    'Access stays inside your org',
+  ],
+  IdrBusinessPlan.serviceProvider => const [
+    'One seat per machine you operate',
+    'Optional customer domain',
+    'Guest access when your package allows it',
+  ],
+};
+
 class _BillingScreenState extends State<BillingScreen> {
   String? _fallbackUrl;
+  TrialOffer? _trial;
+  bool _waitingForCheckout = false;
+  late final AppLifecycleListener _lifecycle;
 
   TargetController get c => widget.controller;
 
-  Future<void> _open(String path) async {
-    final url = await c.run('Opening billing portal', () => c.openPortal(path));
-    setState(() => _fallbackUrl = url);
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (_waitingForCheckout && !c.busy) c.refreshSubscription();
+      },
+    );
+    _loadTrial();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadTrial() async {
+    final plan = c.plan ?? IdrBusinessPlan.personal;
+    final offer = await c.target.trialOffer(plan.planCode);
+    if (mounted) setState(() => _trial = offer);
+  }
+
+  Future<void> _buy() async {
+    final url = await c.run(
+      'Opening checkout',
+      () => c.openPortal(c.portalPaths.subscribe),
+    );
+    if (mounted) {
+      setState(() {
+        _fallbackUrl = url;
+        _waitingForCheckout = true;
+      });
+    }
   }
 
   @override
@@ -332,61 +762,100 @@ class _BillingScreenState extends State<BillingScreen> {
     final plan = c.plan ?? IdrBusinessPlan.personal;
     final org = c.org;
     final managedByOthers = org != null && !canBill(org.role);
+    final trial = managedByOthers ? null : _trial;
     return FlowScaffold(
       controller: c,
-      title: 'Activate ${plan.title}',
+      title: 'Get started with ${plan.title}',
+      maxWidth: 520,
       subtitle: org == null
-          ? 'A subscription is needed before this machine can be registered.'
+          ? 'Connect your devices securely with IDR.'
           : 'Billed to ${org.name} (${org.slug}), you are ${org.role}.',
       steps: _steps,
       step: 2,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          IdrCard(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${plan.checkoutPrice} ${plan.checkoutCadence}',
-                  style: IdrText.display(size: 20),
-                ),
-                const SizedBox(height: 8),
-                for (final cap in plan.capabilities)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(
-                      '✓  $cap',
-                      style: IdrText.body(size: 12, color: IdrColors.zinc600),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (managedByOthers)
+          if (managedByOthers) ...[
             IdrAlert(
               tone: IdrTone.warning,
               title: 'Billing is managed by owners and admins',
               message:
                   'Ask an owner of ${org.name} to subscribe, then check again.',
-            )
-          else ...[
-            IdrButton(
-              label: 'Open checkout in browser',
-              variant: IdrButtonVariant.primary,
-              size: IdrButtonSize.lg,
-              expand: true,
-              onPressed: c.busy ? null : () => _open(c.portalPaths.subscribe),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
           ],
-          IdrButton(
-            label: 'I have completed checkout',
-            expand: true,
-            loading: c.busy,
-            onPressed: c.busy ? null : c.refreshSubscription,
+          if (trial != null) ...[
+            _OfferCard(
+              title: 'Free trial',
+              price: '${trial.days} days',
+              points: [
+                'Up to ${trial.machines} machines',
+                'Secure device connectivity',
+                'No credit card required',
+              ],
+              action: IdrButton(
+                label: 'Start free trial',
+                variant: IdrButtonVariant.primary,
+                size: IdrButtonSize.lg,
+                expand: true,
+                loading: c.busy,
+                onPressed: c.busy ? null : c.startTrial,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          _OfferCard(
+            title: '${plan.title} plan',
+            price: plan.checkoutPrice.replaceFirst('US', ''),
+            cadence: '/ ${plan.checkoutCadence.replaceFirst('per ', '')}',
+            points: _planHighlights(plan),
+            action: managedByOthers
+                ? IdrButton(
+                    label: 'Check again',
+                    expand: true,
+                    loading: c.busy,
+                    onPressed: c.busy ? null : c.refreshSubscription,
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      IdrButton(
+                        label: 'Buy ${plan.title} plan',
+                        icon: Icons.open_in_new,
+                        // Primary only when there is no trial to start.
+                        variant: trial == null
+                            ? IdrButtonVariant.primary
+                            : IdrButtonVariant.secondary,
+                        size: IdrButtonSize.lg,
+                        expand: true,
+                        onPressed: c.busy ? null : _buy,
+                      ),
+                      if (_waitingForCheckout) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Finished checkout in the browser?',
+                                style: IdrText.body(
+                                  size: 12,
+                                  color: IdrColors.zinc500,
+                                ),
+                              ),
+                            ),
+                            IdrButton(
+                              label: 'Check again',
+                              variant: IdrButtonVariant.ghost,
+                              size: IdrButtonSize.sm,
+                              loading: c.busy,
+                              onPressed: c.busy ? null : c.refreshSubscription,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
           ),
           if (_fallbackUrl != null) ...[
             const SizedBox(height: 12),
@@ -396,22 +865,87 @@ class _BillingScreenState extends State<BillingScreen> {
               message: 'Visit this address to continue:\n$_fallbackUrl',
             ),
           ],
-          if (c.registration == null) ...[
-            const SizedBox(height: 8),
-            IdrButton(
-              label: 'Choose a different mode',
-              variant: IdrButtonVariant.ghost,
-              expand: true,
-              onPressed: c.busy ? null : c.changeMode,
-            ),
-          ],
-          const SizedBox(height: 4),
-          IdrButton(
-            label: 'Sign out',
-            variant: IdrButtonVariant.ghost,
-            expand: true,
-            onPressed: c.busy ? null : c.signOut,
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (c.registration == null)
+                IdrButton(
+                  label: 'Change mode',
+                  icon: Icons.arrow_back,
+                  variant: IdrButtonVariant.ghost,
+                  size: IdrButtonSize.sm,
+                  onPressed: c.busy ? null : c.changeMode,
+                ),
+              const Spacer(),
+              IdrButton(
+                label: 'Sign out',
+                variant: IdrButtonVariant.ghost,
+                size: IdrButtonSize.sm,
+                onPressed: c.busy ? null : c.signOut,
+              ),
+            ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One offer: title and price on top, three points, one action.
+class _OfferCard extends StatelessWidget {
+  const _OfferCard({
+    required this.title,
+    required this.price,
+    required this.points,
+    required this.action,
+    this.cadence,
+  });
+
+  final String title;
+  final String price;
+  final String? cadence;
+  final List<String> points;
+  final Widget action;
+
+  @override
+  Widget build(BuildContext context) {
+    return IdrCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Expanded(child: Text(title, style: IdrText.display(size: 17))),
+              Text(price, style: IdrText.display(size: 17)),
+              if (cadence != null)
+                Text(
+                  ' $cadence',
+                  style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (final p in points)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.check, size: 14, color: IdrColors.green600),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      p,
+                      style: IdrText.body(size: 13, color: IdrColors.zinc700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 8),
+          action,
         ],
       ),
     );

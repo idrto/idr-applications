@@ -7,9 +7,15 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:idr_target/idr_target.dart';
 import 'package:idr_target_app/main.dart';
+import 'package:idr_target_app/screens/ca_backup_screens.dart';
+import 'package:idr_target_app/screens/home/approvals_section.dart';
+import 'package:idr_target_app/screens/home/approved_devices.dart';
+import 'package:idr_target_app/screens/home/home_screen.dart';
 import 'package:idr_target_app/screens/home/services_section.dart';
 import 'package:idr_target_app/target/target_controller.dart';
 import 'package:idr_target_app/ui/components/buttons/idr_button.dart';
+import 'package:idr_target_app/ui/components/icons/google_logo.dart';
+import 'package:idr_target_app/widgets/common.dart';
 
 class _MemoryStorage implements BillingAuthStorage {
   final map = <String, String>{};
@@ -37,12 +43,27 @@ Future<TargetController> _controller({
   TargetUserState? user,
   bool covered = false,
   bool rootElsewhere = false,
+  bool trial = false,
+  bool trialOffered = false,
+  List<String>? posted,
+  List<String>? created,
+  List<Map<String, dynamic>>? devices,
+  List<String>? revoked,
+  bool registered = false,
+  bool trialExpired = false,
 }) async {
   final store = SessionStore(storage: _MemoryStorage(), prefix: 't');
   if (signedIn) {
     await store.saveSession(
       const IdrAuthSession(token: 'tok', email: 'me@example.com'),
     );
+  }
+  if (registered) {
+    await store.writeJson('registration', {
+      'entityId': 'me-40example-2ecom',
+      'hostLabel': 'laptop',
+      'verifiedFqhn': 'laptop--me-40example-2ecom.idr.to',
+    });
   }
   final client = MockClient((req) async {
     if (req.url.path == '/api/auth/.well-known/oauth-providers') {
@@ -55,6 +76,67 @@ Future<TargetController> _controller({
     if (req.url.path == '/api/auth/delegate-permissions/entity') {
       return _json({'exists': rootElsewhere});
     }
+    if (req.url.path == '/api/v1/machine-authn/credential-list') {
+      if (devices == null) return _json({'error': 'owner only'}, 403);
+      final used = devices
+          .where((d) => d['kind'] != 'zone_authority' && d['seatStatus'] == 'active')
+          .length;
+      return _json({
+        'data': {
+          'credentials': devices,
+          'seats': {'limit': 3, 'used': used, 'funding': 'trial'},
+        },
+      });
+    }
+    if (req.url.path == '/api/v1/machine-authn/credential-revoke') {
+      final ski = (jsonDecode(req.body) as Map)['ski'] as String;
+      revoked?.add(ski);
+      for (final d in devices ?? <Map<String, dynamic>>[]) {
+        if (d['ski'] == ski) {
+          d['status'] = 'revoked';
+          d['seatStatus'] = 'released';
+          d['seatFunding'] = null;
+        }
+      }
+      return _json({
+        'data': {'ski': ski, 'status': 'revoked', 'reason': 'replaced'},
+      });
+    }
+    if (req.url.path == '/api/auth/organization/create') {
+      created?.add(req.body);
+      final slug = (jsonDecode(req.body) as Map)['slug'];
+      return _json({'id': 'org-1', 'slug': slug, 'name': 'Acme'});
+    }
+    if (req.url.path == '/api/v1/trials/eligibility') {
+      return _json({
+        'data': trialOffered && !trial
+            ? {'eligible': true, 'durationDays': 7, 'resources': {'machineSeats': 2}}
+            : {'eligible': false, 'code': 'TRIAL_NOT_CONFIGURED'},
+      });
+    }
+    if (req.url.path == '/api/v1/trials' && req.method == 'POST') {
+      posted?.add(req.body);
+      trial = true;
+      return _json({'data': {'status': 'active'}}, 201);
+    }
+    if (req.url.path == '/api/v1/trials') {
+      return _json({
+        'data': [
+          if (trial)
+            {
+              'status': 'active',
+              'planCode': 'idr_personal_bundle',
+              'endsAt': '2099-01-08T10:00:00.000Z',
+            },
+          if (trialExpired)
+            {
+              'status': 'expired',
+              'planCode': 'idr_personal_bundle',
+              'endsAt': '2026-12-10T10:00:00.000Z',
+            },
+        ],
+      });
+    }
     if (req.url.path == '/api/v1/subscriptions') {
       return _json({
         'data': covered
@@ -62,6 +144,7 @@ Future<TargetController> _controller({
                 {
                   'subscriptionStatus': 'active',
                   'plan': {'name': 'IDR Personal bundle'},
+                  'currentPeriodEnd': '2027-01-10T10:00:00.000Z',
                 },
               ]
             : <Object>[],
@@ -104,7 +187,33 @@ Future<void> _pumpSetup(WidgetTester tester, TargetController c) async {
   await tester.pump();
 }
 
+const _noSeats =
+    'This plan has no remaining device seats. Buy another seat bundle, then try again.';
+
 void main() {
+  testWidgets('billing errors keep the message and offer Buy plan', (t) async {
+    final c = (await t.runAsync(() => _controller(signedIn: true)))!;
+    var bought = 0;
+    Future<void> show() => t.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: ErrorBanner(controller: c, onBuyPlan: () => bought++),
+          ),
+        ));
+    c
+      ..error = _noSeats
+      ..errorCode = IdrTargetErrorCode.quotaExceeded;
+    await show();
+    expect(find.text(_noSeats), findsOneWidget);
+    await t.tap(find.widgetWithText(IdrButton, 'Buy plan'));
+    expect(bought, 1);
+    expect(c.error, isNotNull, reason: 'the reason stays visible');
+    expect(find.widgetWithText(IdrButton, 'Dismiss'), findsOneWidget);
+
+    c.errorCode = IdrTargetErrorCode.presenceUnavailable;
+    await show();
+    expect(find.widgetWithText(IdrButton, 'Buy plan'), findsNothing);
+  });
+
 
   testWidgets('sign-in offers only what the SDK can run (Google)', (t) async {
     final c = (await t.runAsync(
@@ -113,7 +222,17 @@ void main() {
     await t.runAsync(c.boot);
     await _pumpApp(t, c);
 
+    expect(find.text('Welcome to IDR'), findsOneWidget);
+    expect(find.text('Sign in to get started'), findsOneWidget);
+    expect(find.text('Use your Google account to continue.'), findsOneWidget);
     expect(find.text('Continue with Google'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(IdrButton, 'Continue with Google'),
+        matching: find.byType(GoogleLogo),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('Microsoft'), findsNothing);
     // The Figma registration form does not exist in the real flow.
     expect(find.text('Create Account'), findsNothing);
@@ -121,15 +240,109 @@ void main() {
     expect(find.textContaining('Terms of Service'), findsOneWidget);
   });
 
-  testWidgets('signed in without a mode asks which mode to use', (t) async {
+  testWidgets('mode: three cards, one Continue, no setup form below', (t) async {
     final c = (await t.runAsync(() => _controller(signedIn: true)))!;
     await t.runAsync(c.boot);
     await _pumpApp(t, c);
 
-    expect(find.text('How will you use this machine?'), findsOneWidget);
-    expect(find.text('Use my own devices'), findsOneWidget);
-    expect(find.text('Manage an organization'), findsOneWidget);
-    expect(find.text('Run Targets for customers'), findsOneWidget);
+    expect(find.text('How will you use IDR?'), findsOneWidget);
+    for (final x in ['Personal', 'Enterprise', 'Service Provider']) {
+      expect(find.text(x), findsOneWidget);
+    }
+    expect(find.text(r'$10 / year'), findsOneWidget);
+    expect(find.text(r'From $50 / year'), findsOneWidget);
+    expect(find.text('Per Target seat'), findsOneWidget);
+    expect(find.widgetWithText(IdrButton, 'Continue'), findsOneWidget);
+    expect(find.text('Entity slug'), findsNothing);
+    expect(find.text('Organization slug'), findsNothing);
+    expect(find.text('Sign out'), findsOneWidget);
+  });
+
+  testWidgets('enterprise: create or join an entity, still in step 2', (t) async {
+    final created = <String>[];
+    final c = (await t.runAsync(
+      () => _controller(signedIn: true, created: created),
+    ))!;
+    await t.runAsync(c.boot);
+    await _pumpApp(t, c);
+
+    await t.tap(find.text('Enterprise'));
+    await t.pump();
+    await t.tap(find.widgetWithText(IdrButton, 'Continue'));
+    await t.pumpAndSettle();
+
+    expect(find.text('Set up your organization'), findsOneWidget);
+    expect(find.text('Create an organization'), findsOneWidget);
+    expect(find.text('Join an organization'), findsOneWidget);
+    final cont = find.widgetWithText(IdrButton, 'Continue');
+    expect(t.widget<IdrButton>(cont).onPressed, isNull, reason: 'needs a name');
+
+    await t.enterText(find.byType(TextField).first, 'Acme Technologies');
+    await t.pump();
+    expect(
+      t.widget<TextField>(find.byType(TextField).last).controller!.text,
+      'acme-technologies',
+    );
+    expect(find.text('laptop--acme-technologies.idr.to'), findsOneWidget);
+    expect(t.widget<IdrButton>(cont).onPressed, isNotNull);
+
+    // Slug rules stay: spaces are refused.
+    await t.enterText(find.byType(TextField).last, 'acme tech');
+    await t.pump();
+    expect(find.textContaining('has no spaces'), findsOneWidget);
+    expect(t.widget<IdrButton>(cont).onPressed, isNull);
+    await t.enterText(find.byType(TextField).last, 'acme-technologies');
+    await t.pump();
+
+    await t.tap(cont);
+    for (var i = 0; i < 40 && (i < 3 || c.busy); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await t.pump();
+    }
+    expect(created.single, contains('"slug":"acme-technologies"'));
+    expect(created.single, contains('"name":"Acme Technologies"'));
+
+    // Join: slug only.
+    await t.tap(find.text('Join an organization'));
+    await t.pump();
+    expect(find.text('Organization name'), findsNothing);
+    expect(find.text('Entity slug'), findsOneWidget);
+
+    // The error banner from the failed create pushes the buttons down.
+    await t.drag(find.byType(ListView).first, const Offset(0, -400));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Change mode'));
+    await t.pumpAndSettle();
+    expect(find.text('How will you use IDR?'), findsOneWidget);
+  });
+
+  testWidgets('service provider uses provider wording', (t) async {
+    final c = (await t.runAsync(() => _controller(signedIn: true)))!;
+    await t.runAsync(c.boot);
+    await _pumpApp(t, c);
+    await t.tap(find.text('Service Provider'));
+    await t.pump();
+    await t.tap(find.widgetWithText(IdrButton, 'Continue'));
+    await t.pumpAndSettle();
+    expect(find.text('Set up your service provider'), findsOneWidget);
+    expect(find.text('Create a provider'), findsOneWidget);
+    expect(find.text('Provider name'), findsOneWidget);
+  });
+
+  testWidgets('personal with a plan skips Activation', (t) async {
+    final c = (await t.runAsync(
+      () => _controller(signedIn: true, covered: true),
+    ))!;
+    await t.runAsync(c.boot);
+    await _pumpApp(t, c);
+    await t.tap(find.widgetWithText(IdrButton, 'Continue'));
+    for (var i = 0; i < 20 && (c.busy || c.plan == null); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+    await t.pump();
+    expect(c.covered, isTrue);
+    expect(find.text('Get started with Personal'), findsNothing);
   });
 
   testWidgets('chosen mode without a subscription lands on billing', (t) async {
@@ -145,8 +358,281 @@ void main() {
     await t.runAsync(c.boot);
     await _pumpApp(t, c);
 
-    expect(find.text('Activate Personal'), findsOneWidget);
-    expect(find.text('Open checkout in browser'), findsOneWidget);
+    // Trials off in billing: only the plan, as the one primary action.
+    expect(find.text('Get started with Personal'), findsOneWidget);
+    expect(find.text('Free trial'), findsNothing);
+    final buy = find.widgetWithText(IdrButton, 'Buy Personal plan');
+    expect(buy, findsOneWidget);
+    expect(t.widget<IdrButton>(buy).variant, IdrButtonVariant.primary);
+    expect(find.text('Activation'), findsOneWidget);
+    expect(find.text('Change mode'), findsOneWidget);
+    expect(find.text('Sign out'), findsOneWidget);
+    expect(find.textContaining('I have completed'), findsNothing);
+  });
+
+  testWidgets('an offered trial starts here and finishes activation', (t) async {
+    final posted = <String>[];
+    final c = (await t.runAsync(
+      () => _controller(
+        signedIn: true,
+        trialOffered: true,
+        posted: posted,
+        user: const TargetUserState(
+          planCode: 'idr_personal_bundle',
+          accountPath: 'joinTarget',
+        ),
+      ),
+    ))!;
+    await t.runAsync(c.boot);
+    await _pumpApp(t, c);
+
+    expect(find.text('Free trial'), findsOneWidget);
+    expect(find.text('7 days'), findsOneWidget);
+    expect(find.text('Up to 2 machines'), findsOneWidget);
+    final start = find.widgetWithText(IdrButton, 'Start free trial');
+    expect(t.widget<IdrButton>(start).variant, IdrButtonVariant.primary);
+    expect(
+      t.widget<IdrButton>(find.widgetWithText(IdrButton, 'Buy Personal plan')).variant,
+      IdrButtonVariant.secondary,
+    );
+
+    await t.tap(start);
+    for (var i = 0; i < 20 && (c.busy || !c.covered); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+    expect(posted.single, contains('"productCode":"IDR"'));
+    expect(posted.single, contains('"planCode":"idr_personal_bundle"'));
+    expect(c.covered, isTrue);
+    expect(c.trialEndsAt, isNotNull);
+  });
+
+  Map<String, dynamic> dev(String host, String kind, {String status = 'active', String? seat = 'active'}) => {
+    'ski': 'ski-$host',
+    'host': host,
+    'kind': kind,
+    'status': status,
+    'owner': 'me@example.com',
+    'seatStatus': seat,
+    'seatFunding': seat == 'active' ? 'trial' : null,
+  };
+
+  testWidgets('approved devices: revoke frees a seat; half-done revokes retry', (t) async {
+    final devices = [
+      dev('laptop', 'machine_target'),
+      dev('desktop', 'machine_source'),
+      dev('old', 'machine_source', status: 'revoked', seat: 'active'),
+      dev('zone', 'zone_authority'),
+    ];
+    final revoked = <String>[];
+    final c = (await t.runAsync(
+      () => _controller(signedIn: true, devices: devices, revoked: revoked),
+    ))!;
+    await t.runAsync(c.boot);
+    await t.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    var changed = 0;
+    Future<void> settle() async {
+      for (var i = 0; i < 5; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump();
+      }
+    }
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ApprovedDevices(
+          controller: c,
+          machinesOnly: true,
+          onChanged: () => changed++,
+        ),
+      ),
+    ));
+    await settle();
+    expect(find.text('Zone key'), findsNothing, reason: 'machines only');
+    expect(find.text('Target · Uses 1 seat'), findsOneWidget);
+    expect(find.text('Source · Uses 1 seat'), findsNWidgets(2));
+    expect(find.text('Active'), findsNWidgets(2));
+    expect(find.text('Revoked'), findsOneWidget);
+    expect(find.text('3 of 3 used'), findsOneWidget);
+    expect(find.text('Trial plan'), findsOneWidget);
+    // Full address and Key SKI stay in the details.
+    expect(find.text('ski-laptop'), findsNothing);
+
+    Future<void> menu(int row, String item) async {
+      await t.tap(find.byTooltip('Device actions').at(row));
+      await t.pumpAndSettle();
+      await t.tap(find.text(item).last);
+      await t.pumpAndSettle();
+    }
+
+    await menu(0, 'Show details');
+    expect(find.text('ski-laptop'), findsOneWidget);
+    expect(find.text('me@example.com'), findsOneWidget);
+    expect(find.text('In use (trial)'), findsOneWidget);
+
+    await menu(1, 'Revoke');
+    expect(find.textContaining('Connections already open may continue'), findsOneWidget);
+    expect(find.textContaining('trial or plan dates do not change'), findsOneWidget);
+    await t.tap(find.widgetWithText(TextButton, 'Revoke'));
+    await settle();
+    expect(revoked, ['ski-desktop']);
+    expect(changed, 1);
+    expect(find.text('Revoked'), findsNWidgets(2));
+    expect(find.text('Source · No seat used'), findsOneWidget);
+
+    // The revoked device still holding a seat gets Release seat.
+    await menu(2, 'Release seat');
+    await t.tap(find.widgetWithText(TextButton, 'Release seat'));
+    await settle();
+    expect(revoked, ['ski-desktop', 'ski-old']);
+    expect(find.text('Source · No seat used'), findsNWidgets(2));
+    await t.tap(find.byTooltip('Device actions').at(2));
+    await t.pumpAndSettle();
+    expect(find.text('Release seat'), findsNothing);
+  });
+
+  testWidgets('review dialog: short facts, identity on demand, compact actions', (
+    t,
+  ) async {
+    final r = EnrollmentRequest(
+      id: 'req-1',
+      hostLabel: 'desktop-2dhx',
+      requesterEmail: '',
+      csrPem: '',
+      submittedAt: DateTime.now(),
+      verifiedFqhn: 'desktop-2dhx--me-40example-2ecom.idr.to',
+      subjectSki: 'ab:cd:ef',
+      kind: 'machine_source',
+      target: 'laptop--me-40example-2ecom.idr.to',
+    );
+    Object? result;
+    await t.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => TextButton(
+          onPressed: () async => result = await showDialog<Object>(
+            context: ctx,
+            builder: (_) => ReviewRequestDialog(request: r),
+          ),
+          child: const Text('open'),
+        ),
+      ),
+    ));
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+
+    expect(find.text('Review access request'), findsOneWidget);
+    expect(find.text('Source device'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
+    expect(find.text('laptop'), findsOneWidget, reason: 'short Target name');
+    expect(find.text('Not provided'), findsOneWidget);
+    expect(find.textContaining('Today, '), findsOneWidget);
+    expect(find.text('1 seat'), findsOneWidget);
+    expect(find.text('Only approve devices you recognise'), findsOneWidget);
+    expect(find.text('ab:cd:ef'), findsNothing, reason: 'details start closed');
+
+    await t.tap(find.text('Device identity details'));
+    await t.pumpAndSettle();
+    expect(find.text('ab:cd:ef'), findsOneWidget);
+    expect(find.text('req-1'), findsOneWidget);
+
+    await t.tap(find.text('Approve device'));
+    await t.pumpAndSettle();
+    expect(result, (action: 'approve', zone: ''));
+  });
+
+  testWidgets('approved devices: non-owners see why, and no actions', (t) async {
+    final c = (await t.runAsync(() => _controller(signedIn: true)))!;
+    await t.runAsync(c.boot);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(body: ApprovedDevices(controller: c, machinesOnly: true)),
+    ));
+    for (var i = 0; i < 5; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+    }
+    expect(find.textContaining('Only the account owner'), findsOneWidget);
+    expect(find.byTooltip('Device actions'), findsNothing);
+  });
+
+  group('billing tab', () {
+    Future<TargetController> show(
+      WidgetTester t, {
+      bool trial = false,
+      bool covered = false,
+      bool trialExpired = false,
+    }) async {
+      final devices = [
+        dev('laptop', 'machine_target'),
+        dev('old', 'machine_source', status: 'revoked', seat: 'released'),
+      ];
+      final c = (await t.runAsync(
+        () => _controller(
+          signedIn: true,
+          trial: trial,
+          covered: covered,
+          trialExpired: trialExpired,
+          devices: devices,
+          user: const TargetUserState(planCode: 'idr_personal_bundle'),
+        ),
+      ))!;
+      await t.runAsync(c.boot);
+      await t.binding.setSurfaceSize(const Size(1000, 800));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BillingSection(controller: c, onManageDevices: () {}),
+          ),
+        ),
+      ));
+      for (var i = 0; i < 5; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump();
+      }
+      return c;
+    }
+
+    testWidgets('free trial: end date and Subscribe (buys its plan)', (t) async {
+      final c = await show(t, trial: true);
+      expect(c.trialEndsAt, DateTime.utc(2099, 1, 8, 10));
+      expect(find.text('Personal'), findsOneWidget);
+      expect(find.text('Free trial'), findsOneWidget);
+      expect(find.text('Trial ends on'), findsOneWidget);
+      expect(find.text('8 January 2099'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Subscribe'), findsOneWidget);
+      expect(find.text('Manage subscription'), findsNothing);
+      expect(find.textContaining('idr_personal_bundle'), findsNothing, reason: 'no plan IDs');
+      expect(c.portalPaths.subscribe, '/shop/idr_personal_bundle');
+      // Device usage: seats from billing, live Targets and Sources.
+      expect(find.text('Device usage'), findsOneWidget);
+      expect(find.text('2 available'), findsOneWidget, reason: 'fake: 3 seats, 1 used');
+      expect(find.text('1 Target'), findsOneWidget);
+      expect(find.text('0 Sources'), findsOneWidget);
+      expect(find.text('Manage devices'), findsOneWidget);
+    });
+
+    testWidgets('active: next renewal and Manage subscription', (t) async {
+      await show(t, covered: true);
+      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('Next renewal'), findsOneWidget);
+      expect(find.text('10 January 2027'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Manage subscription'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Subscribe'), findsNothing);
+    });
+
+    testWidgets('expired: end date, Subscribe and why', (t) async {
+      final c = await show(t, trialExpired: true);
+      expect(c.covered, isFalse);
+      expect(find.text('Expired'), findsOneWidget);
+      expect(find.text('Expired on'), findsOneWidget);
+      expect(find.text('10 December 2026'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Subscribe'), findsOneWidget);
+      expect(find.textContaining('Your trial has ended'), findsOneWidget);
+      expect(find.text('Trial seat allowance has expired.'), findsOneWidget);
+      expect(find.textContaining('seats used'), findsNothing);
+    });
   });
 
   testWidgets('paid Target without a host registers this machine', (t) async {
@@ -204,6 +690,148 @@ void main() {
     expect(find.textContaining('TPM'), findsNothing);
   });
 
+  group('overview page', () {
+    Future<TargetController> show(WidgetTester t, {bool registered = true, int? pending = 1}) async {
+      final c = (await t.runAsync(
+        () => _controller(
+          signedIn: true,
+          covered: true,
+          registered: registered,
+          user: const TargetUserState(planCode: 'idr_personal_bundle'),
+        ),
+      ))!;
+      await t.runAsync(c.boot);
+      await t.binding.setSurfaceSize(const Size(1000, 1000));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: OverviewSection(controller: c, onGoto: (_) {}, pendingApprovals: pending),
+          ),
+        ),
+      ));
+      await t.pump();
+      return c;
+    }
+
+    testWidgets('registered and stopped: one device card, summaries, details', (t) async {
+      final c = await show(t);
+      expect(find.text('Overview'), findsOneWidget);
+      expect(find.text(c.registration!.hostLabel), findsOneWidget);
+      expect(find.text('Device address'), findsOneWidget);
+      expect(find.byTooltip('Copy address'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('device_status')), matching: find.text('Stopped')), findsOneWidget);
+      expect(find.text('Start Target'), findsOneWidget);
+      expect(find.text('Published services'), findsOneWidget);
+      expect(find.text('Pending request'), findsOneWidget);
+      expect(find.text('Review requests'), findsOneWidget);
+      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('Personal plan'), findsOneWidget);
+      expect(find.text('Publish your first service'), findsOneWidget, reason: 'no services yet');
+      expect(find.text('Relay discovery'), findsNothing, reason: 'technical details start collapsed');
+      await t.tap(find.text('Technical details'));
+      await t.pump();
+      expect(find.text('Relay discovery'), findsOneWidget);
+      expect(find.text('Billing API'), findsOneWidget);
+      expect(find.text('TLS certificate'), findsOneWidget);
+    });
+
+    testWidgets('non-approver sees no Approvals card', (t) async {
+      await show(t, pending: null);
+      expect(find.text('Review requests'), findsNothing);
+      expect(find.text('View billing'), findsOneWidget);
+    });
+
+    testWidgets('unregistered: Registration required, no summaries', (t) async {
+      await show(t, registered: false);
+      expect(find.text('Registration required'), findsOneWidget);
+      expect(find.text('Device address'), findsNothing);
+      expect(find.text('View billing'), findsNothing);
+    });
+  });
+
+  testWidgets('diagnostics page: four checks, not run until asked', (t) async {
+    await t.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(const MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: DiagnosticsSection())),
+    ));
+    for (final name in ['Billing API', 'Relay server', 'Target agent', 'Certificate library']) {
+      expect(find.text(name), findsOneWidget);
+    }
+    expect(find.text('Not checked'), findsNWidgets(5));
+    expect(find.text('Run checks'), findsOneWidget);
+    expect(find.text('Report an issue'), findsOneWidget);
+  });
+
+  group('CA backup page', () {
+    Future<TargetController> show(WidgetTester t, {required bool due, DateTime? last}) async {
+      final c = (await t.runAsync(() => _controller(signedIn: true)))!;
+      c
+        ..holdsCa = true
+        ..caBackupDue = due
+        ..caLastBackupAt = last;
+      await t.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: CaBackupSection(controller: c))),
+      ));
+      return c;
+    }
+
+    testWidgets('backup required: warning, Never exported, Create backup', (t) async {
+      await show(t, due: true);
+      expect(find.text('Backup required'), findsOneWidget);
+      expect(find.text('Never exported'), findsOneWidget);
+      expect(find.text('Protect your certificate authority'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Create backup'), findsOneWidget);
+      expect(find.widgetWithText(IdrButton, 'Restore backup'), findsOneWidget);
+      // No inline forms or file paths on the page.
+      expect(find.byType(TextFormField), findsNothing);
+    });
+
+    testWidgets('backup exported: date, Export again, no warning', (t) async {
+      await show(t, due: false, last: DateTime(2026, 12, 3, 20, 15));
+      expect(find.text('Backup exported'), findsOneWidget);
+      expect(find.text('3 December 2026, 8:15 PM'), findsOneWidget);
+      expect(find.text('Protect your certificate authority'), findsNothing);
+      expect(find.widgetWithText(IdrButton, 'Export again'), findsOneWidget);
+    });
+
+    testWidgets('create dialog: 12+ characters, matching, warning kept', (t) async {
+      await show(t, due: true);
+      await t.tap(find.widgetWithText(IdrButton, 'Create backup'));
+      await t.pumpAndSettle();
+      expect(find.text('Create encrypted backup'), findsOneWidget);
+      expect(find.text('Remember your password'), findsOneWidget);
+      final save = find.widgetWithText(IdrButton, 'Save backup');
+      expect(t.widget<IdrButton>(save).onPressed, isNull);
+      final fields = find.byType(TextFormField);
+      await t.enterText(fields.at(0), 'short');
+      await t.pump();
+      expect(find.textContaining('At least 12 characters'), findsOneWidget);
+      await t.enterText(fields.at(0), 'correct horse battery');
+      await t.enterText(fields.at(1), 'correct horse battery!');
+      await t.pump();
+      expect(find.text('The passwords do not match.'), findsOneWidget);
+      expect(t.widget<IdrButton>(save).onPressed, isNull);
+      await t.enterText(fields.at(1), 'correct horse battery');
+      await t.pump();
+      expect(t.widget<IdrButton>(save).onPressed, isNotNull);
+    });
+
+    testWidgets('restore dialog: file first, existing CA warned', (t) async {
+      await show(t, due: false);
+      await t.tap(find.widgetWithText(IdrButton, 'Restore backup'));
+      await t.pumpAndSettle();
+      expect(find.text('Restore CA backup'), findsOneWidget);
+      expect(find.text('Existing CA key detected'), findsOneWidget);
+      expect(find.textContaining('never replaced'), findsOneWidget);
+      final verify = find.widgetWithText(IdrButton, 'Verify backup');
+      expect(t.widget<IdrButton>(verify).onPressed, isNull, reason: 'no file yet');
+    });
+  });
+
   testWidgets('admin whose root lives elsewhere is offered Import CA Backup', (
     t,
   ) async {
@@ -226,8 +854,41 @@ void main() {
     expect(find.widgetWithText(IdrButton, 'Generate Root Key'), findsNothing);
   });
 
+  testWidgets('services: unregistered device gets one Register as Target action', (
+    t,
+  ) async {
+    final c = (await t.runAsync(
+      () => _controller(
+        signedIn: true,
+        user: const TargetUserState(accountPath: 'rootAdmin'),
+      ),
+    ))!;
+    var opened = false;
+    await t.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ServicesSection(controller: c, onRegister: () => opened = true),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(find.text('Register this device as a Target'), findsOneWidget);
+    expect(find.textContaining('currently an Admin'), findsOneWidget);
+    expect(find.text('Scan this machine'), findsNothing);
+    expect(find.text('Add service'), findsNothing);
+    expect(c.error, isNull, reason: 'no domain lookup before registration');
+    await t.tap(find.widgetWithText(IdrButton, 'Register as Target'));
+    expect(opened, isTrue);
+  });
+
   testWidgets('services: add, reject duplicate, toggle and remove', (t) async {
-    final c = (await t.runAsync(() => _controller(signedIn: true)))!;
+    final c = (await t.runAsync(
+      () => _controller(signedIn: true, registered: true),
+    ))!;
+    await t.runAsync(c.boot);
+    expect(c.registration, isNotNull);
     await t.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(

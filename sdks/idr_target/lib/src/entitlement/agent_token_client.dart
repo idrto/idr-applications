@@ -6,6 +6,9 @@ import 'package:http/http.dart' as http;
 import '../auth/auth.dart';
 import '../crypto/idr_crypto.dart';
 import '../dp/pop.dart';
+import '../errors/codes.dart';
+import '../errors/exception.dart';
+import '../errors/messages.dart';
 
 /// Cached entitlement JWT (never log [token]).
 class EntitlementToken {
@@ -89,6 +92,13 @@ class AgentTokenClient {
       }),
     );
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      final trialDetail = trialExpiredDetail(res.body);
+      if (trialDetail != null) {
+        throw IdrTargetException(
+          code: IdrTargetErrorCode.trialExpired,
+          message: IdrTargetErrorMessages.trialEnded(trialDetail),
+        );
+      }
       throw StateError(
         httpFailure('agent/token', res.statusCode, res.body),
       );
@@ -108,6 +118,19 @@ class AgentTokenClient {
     );
     await _save(ent);
     return ent;
+  }
+
+  /// `details.detail` of a `trial_expired` mint refusal (`expired`,
+  /// `converted`, `revoked`); `''` without one; null for any other error.
+  static String? trialExpiredDetail(String body) {
+    try {
+      final j = jsonDecode(body);
+      if (j is! Map || j['code'] != 'trial_expired') return null;
+      final details = j['details'];
+      return details is Map ? (details['detail'] as String? ?? '') : '';
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Best-effort decode of JWT payload for target_fqhn (no signature verify here).

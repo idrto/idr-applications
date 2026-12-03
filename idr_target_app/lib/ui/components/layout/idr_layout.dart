@@ -31,6 +31,25 @@ class IdrMark extends StatelessWidget {
   }
 }
 
+/// The IDR app icon (assets/icon/app_icon.png).
+class IdrLogo extends StatelessWidget {
+  const IdrLogo({super.key, this.size = 30});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(size * 0.25),
+    child: Image.asset(
+      'assets/icon/app_icon.png',
+      width: size,
+      height: size,
+      // Tests and tools without the bundle still get a mark.
+      errorBuilder: (_, _, _) => IdrMark(size: size),
+    ),
+  );
+}
+
 class IdrShellBar extends StatelessWidget {
   const IdrShellBar({
     super.key,
@@ -56,7 +75,8 @@ class IdrShellBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 44,
+      height: 56,
+      padding: const EdgeInsets.only(right: 12),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: IdrColors.zinc200)),
@@ -64,65 +84,43 @@ class IdrShellBar extends StatelessWidget {
       child: Row(
         children: [
           if (onBack != null) _BarButton(label: '← Back', onTap: onBack!),
-          Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: const BoxDecoration(
-              border: Border(right: BorderSide(color: IdrColors.zinc200)),
-            ),
-            child: Row(
-              children: [
-                const IdrMark(),
-                const SizedBox(width: 8),
-                Text('IDR', style: IdrText.display(size: 14)),
-              ],
-            ),
-          ),
           const SizedBox(width: 16),
+          const IdrLogo(size: 30),
+          const SizedBox(width: 10),
+          Text('IDR', style: IdrText.display(size: 17)),
+          const SizedBox(width: 6),
           Text(
             title,
-            style: IdrText.body(
-              weight: FontWeight.w500,
-              color: IdrColors.zinc700,
-            ),
+            style: IdrText.body(size: 16, color: IdrColors.zinc600),
           ),
-          if (tag != null) ...[const SizedBox(width: 8), IdrTag(label: tag!)],
-          const Spacer(),
-          if (trailing != null) ...[trailing!, const SizedBox(width: 12)],
-          if (userInitial != null) ...[
-            CircleAvatar(
-              radius: 12,
-              backgroundColor: IdrColors.blue100,
+          if (tag != null) ...[
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: IdrColors.zinc100,
+                borderRadius: BorderRadius.circular(IdrRadius.sm),
+              ),
               child: Text(
-                userInitial!,
+                tag!,
                 style: IdrText.body(
                   size: 12,
-                  weight: FontWeight.w700,
-                  color: IdrColors.blue700,
+                  weight: FontWeight.w600,
+                  color: IdrColors.zinc700,
                 ),
               ),
             ),
-            const SizedBox(width: 8),
           ],
-          if (userLabel != null)
+          const Spacer(),
+          if (trailing != null)
+            trailing!
+          else if (userLabel != null)
+            // No account menu: still say who is signed in.
             Text(
-              userLabel!,
+              [userLabel!, ?orgLabel].join(' · '),
+              overflow: TextOverflow.ellipsis,
               style: IdrText.body(size: 12, color: IdrColors.zinc600),
             ),
-          if (orgLabel != null) ...[
-            Text(
-              ' · ',
-              style: IdrText.body(size: 12, color: IdrColors.zinc400),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Text(
-                orgLabel!,
-                style: IdrText.body(size: 12, color: IdrColors.zinc400),
-              ),
-            ),
-          ] else
-            const SizedBox(width: 16),
         ],
       ),
     );

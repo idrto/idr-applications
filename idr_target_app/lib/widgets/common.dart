@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:idr_target/idr_target.dart';
 
 import '../target/target_controller.dart';
 import '../ui/index.dart';
@@ -18,6 +19,8 @@ class FlowScaffold extends StatelessWidget {
     this.steps,
     this.step = 0,
     this.maxWidth = 460,
+    this.centered = false,
+    this.leading,
   });
 
   final TargetController controller;
@@ -27,6 +30,12 @@ class FlowScaffold extends StatelessWidget {
   final List<String>? steps;
   final int step;
   final double maxWidth;
+
+  /// Centers the title and subtitle (welcome pages).
+  final bool centered;
+
+  /// Shown above the title, e.g. an icon tile.
+  final Widget? leading;
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +50,10 @@ class FlowScaffold extends StatelessWidget {
                 ? null
                 : s.email[0].toUpperCase(),
             userLabel: s?.email,
-            trailing: const ProfileSwitcher(),
+            trailing: ProfileSwitcher(
+              email: s?.email,
+              onSignOut: controller.busy ? null : controller.signOut,
+            ),
           ),
           Expanded(
             child: ListView(
@@ -54,12 +66,24 @@ class FlowScaffold extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(title, style: IdrText.display(size: 24)),
+                        if (leading != null) ...[
+                          Center(child: leading),
+                          const SizedBox(height: 20),
+                        ],
+                        Text(
+                          title,
+                          textAlign: centered ? TextAlign.center : null,
+                          style: IdrText.display(size: 24),
+                        ),
                         if (subtitle != null) ...[
-                          const SizedBox(height: 4),
+                          SizedBox(height: centered ? 8 : 4),
                           Text(
                             subtitle!,
-                            style: IdrText.body(color: IdrColors.zinc500),
+                            textAlign: centered ? TextAlign.center : null,
+                            style: IdrText.body(
+                              color: IdrColors.zinc500,
+                              height: centered ? 1.5 : null,
+                            ),
                           ),
                         ],
                         const SizedBox(height: 20),
@@ -150,27 +174,56 @@ class _Progress extends StatelessWidget {
   }
 }
 
-/// Shows the controller's last action error, with a dismiss action.
+/// Errors fixed in the billing portal (no plan, no seats left, trial ended).
+const billingErrorCodes = {
+  IdrTargetErrorCode.billingRequired,
+  IdrTargetErrorCode.entitlementMissing,
+  IdrTargetErrorCode.entitlementExpired,
+  IdrTargetErrorCode.entitlementRevoked,
+  IdrTargetErrorCode.trialExpired,
+  IdrTargetErrorCode.quotaExceeded,
+};
+
+/// Shows the controller's last action error, with a dismiss action, and
+/// "Buy plan" ([onBuyPlan]) when the error is a billing one.
 class ErrorBanner extends StatelessWidget {
-  const ErrorBanner({super.key, required this.controller});
+  const ErrorBanner({super.key, required this.controller, this.onBuyPlan});
 
   final TargetController controller;
+  final VoidCallback? onBuyPlan;
 
   @override
   Widget build(BuildContext context) {
     final e = controller.error;
     if (e == null) return const SizedBox.shrink();
+    final dismiss = IdrButton(
+      label: 'Dismiss',
+      size: IdrButtonSize.sm,
+      onPressed: controller.clearError,
+    );
+    final buy = onBuyPlan != null &&
+        billingErrorCodes.contains(controller.errorCode);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: IdrAlert(
         tone: IdrTone.error,
         title: 'That did not work',
         message: e,
-        actions: IdrButton(
-          label: 'Dismiss',
-          size: IdrButtonSize.sm,
-          onPressed: controller.clearError,
-        ),
+        actions: buy
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IdrButton(
+                    label: 'Buy plan',
+                    variant: IdrButtonVariant.primary,
+                    size: IdrButtonSize.sm,
+                    onPressed: onBuyPlan,
+                  ),
+                  const SizedBox(width: 8),
+                  dismiss,
+                ],
+              )
+            : dismiss,
       ),
     );
   }

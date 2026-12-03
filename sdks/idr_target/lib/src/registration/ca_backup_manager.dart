@@ -91,6 +91,17 @@ class CaBackupManager {
   /// Whether this machine holds any CA key (root or zone).
   Future<bool> holdsCa() async => (await _heldSkis()).isNotEmpty;
 
+  /// When a CA key held here was last exported, or null (never).
+  Future<DateTime?> lastBackupAt() async {
+    final done = await _identity.loadCaBackupState();
+    DateTime? last;
+    for (final s in await _heldSkis()) {
+      final t = DateTime.tryParse(done[s] ?? '');
+      if (t != null && (last == null || t.isAfter(last))) last = t;
+    }
+    return last;
+  }
+
   /// A CA key on this machine has never been exported.
   Future<bool> needsBackup() async {
     final done = await _identity.loadCaBackupState();

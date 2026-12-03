@@ -279,7 +279,17 @@ class EnrollClient {
   /// `status`, `seatId`.
   Future<List<Map<String, dynamic>>> listCredentials({
     required IdrAuthSession session,
-  }) async {
+  }) async =>
+      (await credentialList(session: session)).credentials;
+
+  /// Credentials plus the org's seat usage `{limit, used, funding}`
+  /// (funding: `paid`, `trial`, `paid+trial` or null). Seats are null from
+  /// billing builds that do not report them.
+  Future<
+      ({
+        List<Map<String, dynamic>> credentials,
+        Map<String, dynamic>? seats,
+      })> credentialList({required IdrAuthSession session}) async {
     final res = await _http.get(
       Uri.parse('$_base/api/v1/machine-authn/credential-list'),
       headers: _headers(session),
@@ -292,7 +302,11 @@ class EnrollClient {
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     final data = body['data'] as Map? ?? body;
     final list = data['credentials'] as List? ?? const [];
-    return [for (final c in list) Map<String, dynamic>.from(c as Map)];
+    final seats = data['seats'];
+    return (
+      credentials: [for (final c in list) Map<String, dynamic>.from(c as Map)],
+      seats: seats is Map ? Map<String, dynamic>.from(seats) : null,
+    );
   }
 
   /// The caller's zones: `{owner, entityId, zones: [{zone, exists, role,

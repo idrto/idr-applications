@@ -14,6 +14,7 @@ class IdrButton extends StatefulWidget {
     this.variant = IdrButtonVariant.secondary,
     this.size = IdrButtonSize.md,
     this.icon,
+    this.leading,
     this.loading = false,
     this.expand = false,
   });
@@ -23,6 +24,9 @@ class IdrButton extends StatefulWidget {
   final IdrButtonVariant variant;
   final IdrButtonSize size;
   final IconData? icon;
+
+  /// A widget in place of [icon], e.g. a brand logo.
+  final Widget? leading;
   final bool loading;
   final bool expand;
 
@@ -68,11 +72,15 @@ class _IdrButtonState extends State<IdrButton> {
                     height: 12,
                     child: CircularProgressIndicator(strokeWidth: 2, color: fg),
                   )
+                else if (widget.leading != null)
+                  widget.leading!
                 else if (widget.icon != null)
                   Icon(widget.icon, size: iconSize, color: fg),
-                if ((widget.loading || widget.icon != null) &&
+                if ((widget.loading ||
+                        widget.icon != null ||
+                        widget.leading != null) &&
                     widget.label.isNotEmpty)
-                  const SizedBox(width: 6),
+                  SizedBox(width: widget.leading != null ? 10 : 6),
                 if (widget.label.isNotEmpty)
                   Flexible(
                     child: Text(

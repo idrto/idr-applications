@@ -26,6 +26,7 @@ const billingAttentionCodes = {
   IdrTargetErrorCode.entitlementMissing,
   IdrTargetErrorCode.entitlementExpired,
   IdrTargetErrorCode.entitlementRevoked,
+  IdrTargetErrorCode.trialExpired,
   IdrTargetErrorCode.quotaExceeded,
 };
 
@@ -194,6 +195,41 @@ class BillingCommand extends Command<int> {
       covered ? paths.manage : paths.subscribe,
       open: argResults!['open'] as bool,
     );
+    return CliExit.ok;
+  });
+}
+
+/// IDR's product code in the billing catalog (`trialPolicies` key).
+const idrProductCode = 'IDR';
+
+/// `idr trial` — the portal's free-trial page for the mode's plan. Billing
+/// decides eligibility, duration and machines; starting needs an owner
+/// signed in to the portal (the session-bound start never runs from here).
+class TrialCommand extends Command<int> {
+  TrialCommand() {
+    _addBillingFlags(this);
+  }
+
+  @override
+  String get name => 'trial';
+
+  @override
+  String get description => 'Open the billing portal to start a free trial (no card).';
+
+  @override
+  Future<int> run() => withTarget((target) async {
+    requireSession(target);
+    final plan = await _planFromArgs(target, argResults!['plan'] as String?);
+    if (isCovered(target, plan)) {
+      ui.info('${plan.title} subscription is already active.');
+      return CliExit.ok;
+    }
+    await openPortal(
+      target,
+      '/trial?product=$idrProductCode&plan=${plan.planCode}',
+      open: argResults!['open'] as bool,
+    );
+    ui.info('After starting the trial, run `idr start`.');
     return CliExit.ok;
   });
 }

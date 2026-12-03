@@ -53,7 +53,9 @@ void main() {
     });
     await target.start(launchAgent: false);
     expect(await target.entityRootExists('test@example.com'), isTrue);
-    expect(ports, hasLength(2));
+    // subscriptions, then trials (no paid plan), the last trial's end
+    // (nothing covers), then enrollment.
+    expect(ports, hasLength(4));
     expect(ports.toSet(), hasLength(1),
         reason: 'API calls should share one TCP connection');
   });

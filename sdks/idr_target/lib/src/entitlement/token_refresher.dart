@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../errors/codes.dart';
+import '../errors/exception.dart';
 import 'agent_token_client.dart';
 
 /// Refresh entitlement JWT before expiry.
@@ -9,6 +11,7 @@ class TokenRefresher {
     required this.mint,
     this.refreshSkew = const Duration(minutes: 5),
     this.onRefreshed,
+    this.onTrialExpired,
     this.minDelay = const Duration(seconds: 15),
   });
 
@@ -16,6 +19,9 @@ class TokenRefresher {
   final Future<EntitlementToken> Function() mint;
   final Duration refreshSkew;
   final Future<void> Function(EntitlementToken token)? onRefreshed;
+
+  /// The trial ended: refreshing stops (no fast retry); the owner rechecks later.
+  final void Function(IdrTargetException error)? onTrialExpired;
 
   /// Floor between refresh attempts (see [refreshDelay]).
   final Duration minDelay;
@@ -39,7 +45,12 @@ class TokenRefresher {
         current = next;
         await onRefreshed?.call(next);
         start(next);
-      } catch (_) {
+      } catch (e) {
+        if (e is IdrTargetException && e.code == IdrTargetErrorCode.trialExpired) {
+          _running = false;
+          onTrialExpired?.call(e);
+          return;
+        }
         // Facade maps to needsAttention. Keep trying: one failed mint (e.g. DNS
         // down during a network blip) used to end refreshing for good, so the
         // token expired and Presence refused every session until a restart.

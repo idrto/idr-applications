@@ -27,6 +27,7 @@ export 'src/enterprise/enterprise_org_manager.dart';
 export 'src/enterprise/enterprise_org_models.dart';
 export 'src/enterprise/enterprise_org_store.dart';
 export 'src/errors/errors.dart';
+export 'src/entitlement/billing_commerce.dart' show TrialOffer;
 export 'src/idr_target.dart';
 export 'src/plan/business_plan.dart';
 // Profiles: one agent per account and role (ADR-0020).

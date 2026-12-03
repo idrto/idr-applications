@@ -10,6 +10,9 @@ import 'package:idr_target/src/config.dart';
 import 'package:idr_target/src/crypto/idr_crypto.dart';
 import 'package:idr_target/src/entitlement/agent_token_client.dart';
 import 'package:idr_target/src/entitlement/token_refresher.dart';
+import 'package:idr_target/src/errors/codes.dart';
+import 'package:idr_target/src/errors/exception.dart';
+import 'package:idr_target/src/errors/messages.dart';
 import 'package:test/test.dart';
 
 import 'support/memory_storage.dart';
@@ -150,6 +153,42 @@ void main() {
       refresher.stop();
       expect(got.token, 'fresh-jwt');
       expect(calls, 2);
+    });
+
+    test('trial_expired stops refreshing (no fast retry) and reports once', () async {
+      var calls = 0;
+      final ended = <IdrTargetException>[];
+      final refresher = TokenRefresher(
+        client: client(),
+        minDelay: const Duration(milliseconds: 10),
+        mint: () async {
+          calls++;
+          throw IdrTargetException(
+            code: IdrTargetErrorCode.trialExpired,
+            message: IdrTargetErrorMessages.trialEnded('expired'),
+          );
+        },
+        onTrialExpired: ended.add,
+      );
+      refresher.start(token('stale-jwt', const Duration(minutes: -1)));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      refresher.stop();
+      expect(calls, 1);
+      expect(ended.single.message, 'Trial ended. Upgrade to reconnect.');
+    });
+
+    test('mint refusal body maps to the trial detail', () {
+      String body(Object details) => jsonEncode({
+            'success': false,
+            'error': 'Trial ended',
+            'code': 'trial_expired',
+            'details': details,
+          });
+      expect(AgentTokenClient.trialExpiredDetail(body({'detail': 'converted'})), 'converted');
+      expect(AgentTokenClient.trialExpiredDetail(body({})), '');
+      expect(AgentTokenClient.trialExpiredDetail('{"code":"FORBIDDEN"}'), isNull);
+      expect(AgentTokenClient.trialExpiredDetail('not json'), isNull);
+      expect(IdrTargetErrorMessages.trialEnded('converted'), contains('not kept'));
     });
 
     test('stop ends retries', () async {

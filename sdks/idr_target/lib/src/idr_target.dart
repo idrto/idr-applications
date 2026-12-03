@@ -196,6 +196,11 @@ class IdrTarget {
   /// Holds `refresh.lock`: only one app refreshes a profile's token.
   RandomAccessFile? _refreshHold;
   Timer? _refreshRetry;
+
+  /// Trial ended: one slow recheck (a purchase converts the trial and the
+  /// next mint succeeds). No fast retry, configuration kept.
+  Timer? _trialRecheck;
+  static const trialRecheckInterval = Duration(minutes: 15);
   final SessionStore _store;
   late final http.Client _apiHttp;
   late final bool _ownsApiHttp;
@@ -276,6 +281,20 @@ class IdrTarget {
 
   /// First-run / plan / role choices persisted in the SDK secure store.
   TargetUserState get userState => _userState;
+
+  /// End of the free trial covering this account, or null when a paid plan
+  /// covers it (or nothing does). Set by [hydrateSubscription].
+  DateTime? get trialEndsAt => _trialEndsAt;
+  DateTime? _trialEndsAt;
+
+  /// Next renewal of the paid plan covering this account (null on a trial,
+  /// or when billing does not say). Set by [hydrateSubscription].
+  DateTime? get renewsAt => _renewsAt;
+  DateTime? _renewsAt;
+
+  /// When the last trial ran out, while nothing covers this account.
+  DateTime? get trialEndedAt => _trialEndedAt;
+  DateTime? _trialEndedAt;
 
   /// Last successful [fetchLoginOptions] result for this process (in-memory).
   IdrLoginOptions? get loginOptions => _auth.loginOptions;
@@ -380,9 +399,13 @@ class IdrTarget {
           sessionId: pendingSessionId,
         );
       }
-      final covering = await _commerce.fetchCovering(session);
+      final covering = await _commerce.fetchCovering(session) ??
+          await _commerce.fetchTrialCoverage(session);
       if (covering != null) {
         _pendingCheckoutSessionId = null;
+        _trialEndsAt = covering.trialEndsAt;
+        _renewsAt = covering.renewsAt;
+        _trialEndedAt = null;
         await saveUserState(
           _userState.copyWith(
             planCode: covering.planCode,
@@ -391,6 +414,9 @@ class IdrTarget {
         );
         return;
       }
+      _trialEndsAt = null;
+      _renewsAt = null;
+      _trialEndedAt = await _commerce.fetchTrialEndedAt(session);
       await saveUserState(_userState.copyWith(hasActivePlan: false));
     } on IdrTargetException catch (e) {
       if (e.code == IdrTargetErrorCode.authExpired ||
@@ -410,6 +436,26 @@ class IdrTarget {
         context: 'billing',
       ));
     }
+  }
+
+  /// The free trial this account may start for [planCode] (null: none).
+  Future<TrialOffer?> trialOffer(String planCode) async {
+    final session = await _freshSession();
+    if (session == null) return null;
+    return _commerce.fetchTrialOffer(session, planCode);
+  }
+
+  /// Start the free trial for [planCode] here (no browser), then rehydrate.
+  Future<void> startTrial(String planCode) async {
+    final session = await _freshSession();
+    if (session == null) {
+      throw const IdrTargetException(
+        code: IdrTargetErrorCode.authRequired,
+        message: IdrTargetErrorMessages.authRequired,
+      );
+    }
+    await _commerce.startTrial(session, planCode);
+    await hydrateSubscription();
   }
 
   /// Open Billing/Stripe checkout for [planCode], then rehydrate.
@@ -585,6 +631,22 @@ class IdrTarget {
     _authSession = bound.session;
     await hydrateSubscription();
     return (slug: bound.slug, name: bound.name, role: bound.role);
+  }
+
+  /// Create an organization the signed-in user owns (Enterprise / Service
+  /// Provider entity). Returns the stored slug; bind it with
+  /// [bindOrganization].
+  Future<String> createOrganization({
+    required String name,
+    required String slug,
+  }) {
+    if (_authSession == null) {
+      throw const IdrTargetException(
+        code: IdrTargetErrorCode.authRequired,
+        message: IdrTargetErrorMessages.authRequired,
+      );
+    }
+    return _auth.createOrganization(name: name, slug: slug);
   }
 
   Future<List<OrgMember>> listOrganizationMembers() =>
@@ -1004,6 +1066,9 @@ class IdrTarget {
   /// A CA key here has never been exported: show the backup warning.
   Future<bool> needsCaBackup() => _caBackup.needsBackup();
 
+  /// Last export of a CA key held here (null: never exported).
+  Future<DateTime?> lastCaBackupAt() => _caBackup.lastBackupAt();
+
   /// The account already has a root CA on another machine and this one has
   /// none: offer Import CA Backup instead of generating a new root.
   Future<bool> needsCaRecovery() async =>
@@ -1288,14 +1353,28 @@ class IdrTarget {
     return _enrollClient.listDelegates(session: session);
   }
 
-  /// Enterprise owner: the org's issued credentials as billing records them.
+  /// Account owner (Personal or Enterprise): issued credentials as billing
+  /// records them, with owner, seat status and seat funding.
   Future<List<Map<String, dynamic>>> listCredentials() async {
     final session = await _freshSession();
     if (session == null) throw StateError('sign in first');
     return _enrollClient.listCredentials(session: session);
   }
 
-  /// Enterprise owner: revoke a member, Target or zone credential by [ski].
+  /// [listCredentials] plus the org's seat usage `{limit, used, funding}`
+  /// (null from older billing).
+  Future<
+      ({
+        List<Map<String, dynamic>> credentials,
+        Map<String, dynamic>? seats,
+      })> credentialList() async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    return _enrollClient.credentialList(session: session);
+  }
+
+  /// Account owner (Personal or Enterprise): revoke a credential by [ski] and
+  /// release its machine seat (idempotent; a retry frees a seat still held).
   /// Its next Presence session is denied. Refuses this machine's root CA.
   Future<({String ski, String status, String reason})> revokeCredential(
     String ski, {
@@ -1424,8 +1503,10 @@ class IdrTarget {
           ));
     } catch (e) {
       idrEvent('entitlement.agent_token.failed', errorType: 'agent_token_failed', error: e);
+      if (_isTrialExpired(e)) await _onTrialExpired(e as IdrTargetException);
       return;
     }
+    if (_attention?.code == IdrTargetErrorCode.trialExpired) _setAttention(null);
     await _agent.applyFreshEntitlement(_entitlement.entitlement!);
     _entitlement.startRefresher(
       credential: credential,
@@ -1433,7 +1514,28 @@ class IdrTarget {
       targetIdentityB64url: targetId.publicB64url,
       sessionCookie: session.sessionCookie,
       onRefreshed: _agent.applyFreshEntitlement,
+      onTrialExpired: (e) => unawaited(_onTrialExpired(e)),
     );
+  }
+
+  static bool _isTrialExpired(Object e) =>
+      e is IdrTargetException && e.code == IdrTargetErrorCode.trialExpired;
+
+  /// The trial ended: stop refreshing, keep the agent and all configuration
+  /// (P2P sessions opened before the end continue; Presence admits nothing
+  /// new), show the message, and recheck every 15 minutes. A purchase
+  /// converts the trial, the recheck's mint succeeds and the agent gets a
+  /// fresh token (or starts, when it never did).
+  Future<void> _onTrialExpired(IdrTargetException e) async {
+    _entitlement.stop();
+    _setAttention(IdrTargetAttention(code: e.code, message: e.message));
+    _trialRecheck?.cancel();
+    _trialRecheck = Timer(trialRecheckInterval, () {
+      _trialRecheck = null;
+      unawaited(_agentStatus == AgentRuntimeStatus.running
+          ? _adoptRefresh()
+          : _continueAfterRegistration());
+    });
   }
 
   Future<void> _continueAfterRegistration() async {
@@ -1468,6 +1570,10 @@ class IdrTarget {
           ));
     } catch (e) {
       idrEvent('entitlement.agent_token.failed', errorType: 'agent_token_failed', error: e);
+      if (_isTrialExpired(e)) {
+        await _onTrialExpired(e as IdrTargetException);
+        return;
+      }
       _setAttention(IdrTargetErrors.attentionFor(
         e,
         apiBase: config.controlPlaneBase,
@@ -1499,6 +1605,7 @@ class IdrTarget {
           targetIdentityB64url: targetId.publicB64url,
           sessionCookie: session.sessionCookie,
           onRefreshed: _agent.applyFreshEntitlement,
+          onTrialExpired: (e) => unawaited(_onTrialExpired(e)),
         );
     _refreshRetry?.cancel();
     if (await _holdRefresh()) {
@@ -1724,6 +1831,8 @@ class IdrTarget {
   /// Stop serving. A profile agent stops for every app using it (an
   /// intentional stop: nobody restarts it).
   Future<void> stop() async {
+    _trialRecheck?.cancel();
+    _trialRecheck = null;
     await _agent.stop();
     _entitlement.stop();
     await _releaseRefresh();

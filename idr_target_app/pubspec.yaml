@@ -97,6 +97,7 @@ flutter:
   # %APPDATA%\com.example). Licenses: assets/fonts/OFL-*.txt.
   assets:
     - assets/fonts/
+    - assets/icon/app_icon.png
   fonts:
     - family: Inter
       fonts:

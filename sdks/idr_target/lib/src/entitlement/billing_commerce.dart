@@ -8,9 +8,27 @@ import '../plan/business_plan.dart';
 
 /// Covering commercial subscription from Billing (server is source of truth).
 class CoveringSubscription {
-  const CoveringSubscription({required this.planCode});
+  const CoveringSubscription({
+    required this.planCode,
+    this.trialEndsAt,
+    this.renewsAt,
+  });
 
   final String planCode;
+
+  /// Set when the coverage is a live server-side trial, not a purchase.
+  final DateTime? trialEndsAt;
+
+  /// End of the paid subscription's current period (its next renewal).
+  final DateTime? renewsAt;
+}
+
+/// What a free trial gives, as Billing's catalog policy says.
+class TrialOffer {
+  const TrialOffer({required this.days, required this.machines});
+
+  final int days;
+  final int machines;
 }
 
 /// Subscription hydrate + checkout against Billing HTTP.
@@ -60,9 +78,108 @@ class BillingCommerceClient {
       final plan = row['plan'];
       final name = plan is Map ? plan['name'] as String? : null;
       final code = planCodeFromPlanName(name);
-      if (code != null) return CoveringSubscription(planCode: code);
+      if (code != null) {
+        return CoveringSubscription(
+          planCode: code,
+          renewsAt: DateTime.tryParse('${row['currentPeriodEnd'] ?? ''}'),
+        );
+      }
     }
     return null;
+  }
+
+  /// The org's live server-side trial (`GET /api/v1/trials`, any member).
+  /// Billing reports `active` only while the grant is live on its clock.
+  /// Older billing without the route, or any failure: not covered.
+  Future<CoveringSubscription?> fetchTrialCoverage(IdrAuthSession session) async {
+    try {
+      final res = await _http.get(
+        Uri.parse('$_base/api/v1/trials'),
+        headers: BaHeaders.forSession(session),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final data = (jsonDecode(res.body) as Map)['data'];
+      for (final g in data is List ? data : const []) {
+        if (g is! Map || g['status'] != 'active') continue;
+        final code = g['planCode'] as String?;
+        if (code == null || !coveringPlanCodes.contains(code)) continue;
+        return CoveringSubscription(
+          planCode: code,
+          trialEndsAt: DateTime.tryParse(g['endsAt'] as String? ?? ''),
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// When the org's most recent trial ran out (`status: expired`), or null.
+  /// Any failure: null (the date is informational).
+  Future<DateTime?> fetchTrialEndedAt(IdrAuthSession session) async {
+    try {
+      final res = await _http.get(
+        Uri.parse('$_base/api/v1/trials'),
+        headers: BaHeaders.forSession(session),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final data = (jsonDecode(res.body) as Map)['data'];
+      DateTime? latest;
+      for (final g in data is List ? data : const []) {
+        if (g is! Map || g['status'] != 'expired') continue;
+        final end = DateTime.tryParse(g['endsAt'] as String? ?? '');
+        if (end != null && (latest == null || end.isAfter(latest))) latest = end;
+      }
+      return latest;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Billing product code of IDR plans (catalog `trialPolicies.IDR`).
+  static const productCode = 'IDR';
+
+  /// The trial this account may start for [planCode], or null: trials off,
+  /// already used, not the owner, older billing, or any failure.
+  Future<TrialOffer?> fetchTrialOffer(
+    IdrAuthSession session,
+    String planCode,
+  ) async {
+    try {
+      final res = await _http.get(
+        Uri.parse('$_base/api/v1/trials/eligibility').replace(
+          queryParameters: {'productCode': productCode, 'planCode': planCode},
+        ),
+        headers: BaHeaders.forSession(session),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final data = (jsonDecode(res.body) as Map)['data'];
+      if (data is! Map || data['eligible'] != true) return null;
+      final days = data['durationDays'];
+      final machines = (data['resources'] as Map?)?['machineSeats'];
+      if (days is! int || machines is! int) return null;
+      return TrialOffer(days: days, machines: machines);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Start the organization's trial (owner, current session). Billing's
+  /// refusal text is shown as is (it is written for people).
+  Future<void> startTrial(IdrAuthSession session, String planCode) async {
+    final res = await _http.post(
+      Uri.parse('$_base/api/v1/trials'),
+      headers: BaHeaders.forSession(session, jsonBody: true),
+      body: jsonEncode({'productCode': productCode, 'planCode': planCode}),
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) return;
+    String? message;
+    try {
+      final body = jsonDecode(res.body);
+      if (body is Map && body['error'] is String) message = body['error'] as String;
+    } catch (_) {}
+    throw IdrTargetException(
+      code: IdrTargetErrorCode.billingRequired,
+      message: message ?? IdrTargetErrorMessages.billingUnavailable,
+    );
   }
 
   /// Active plan names of the org, readable by any member. Older billing
