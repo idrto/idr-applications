@@ -139,11 +139,11 @@ void main() {
     expect(json['chain_pem'], 'CHAIN');
     expect(json.containsKey('pull_token'), isFalse);
 
-    // Idempotent: second call does not re-create.
+    // Idempotent: second call does not re-create, only checks for a revoke.
     calls.clear();
     expect(await mgr.enroll(targetFqhn: 'pc--me@x.com', sourceLabel: 'laptop'),
         host);
-    expect(calls, isEmpty);
+    expect(calls, ['/api/auth/delegate-permissions/enroll-pull']);
   });
 
   test('an approval given while away is picked up by one check', () async {
@@ -194,5 +194,82 @@ void main() {
     expect(await mgr.checkPendingEnrollment(), 'laptop--me@x.com');
     expect(await mgr.pendingEnrollment(), isNull);
     expect(await mgr.approvedIdentityJson(), isNotNull);
+  });
+  test('a revoked Source sends a new request with a new key', () async {
+    var status = 'approved';
+    var creates = 0;
+    final client = MockClient((req) async {
+      if (req.url.path.endsWith('/enroll-create')) {
+        creates++;
+        status = 'pending';
+        return http.Response(
+            jsonEncode({'enrollId': 'e$creates', 'pullToken': 'pt$creates'}),
+            200);
+      }
+      if (status == 'offline') throw http.ClientException('offline');
+      return http.Response(
+        jsonEncode({
+          'status': status,
+          'ski': 'SKI1',
+          'certPem': 'LEAF',
+          'credential': {'issuerSki': 'CA', 'signature': 'sig'},
+        }),
+        200,
+      );
+    });
+    final mgr = SourceIdentityManager(
+      storage: _MemStorage(),
+      enroll: DelegatePermissionsClient(
+        billingBaseUrl: 'http://billing.test',
+        sessionCookie: () async => 'c',
+        httpClient: client,
+      ),
+      crypto: _FakeCrypto.new,
+    );
+    Future<String> enroll({bool renew = false}) => mgr.enroll(
+          targetFqhn: 'pc--me@x.com',
+          sourceLabel: 'laptop',
+          pullTimeout: Duration.zero,
+          renew: renew,
+        );
+
+    status = 'approved';
+    await expectLater(enroll(), throwsA(isA<IdrSourceException>()));
+    status = 'approved';
+    expect(await mgr.checkPendingEnrollment(), 'laptop--me@x.com');
+    expect(creates, 1);
+
+    // Still approved (or offline): nothing changes.
+    expect(await mgr.checkRevoked(), isFalse);
+    status = 'offline';
+    expect(await mgr.checkRevoked(), isFalse);
+    expect(await mgr.approvedIdentityJson(), isNotNull);
+
+    // Revoked: the key is dropped, the request can be sent again.
+    status = 'rejected';
+    expect(await mgr.checkRevoked(), isTrue);
+    expect(await mgr.approvedIdentityJson(), isNull);
+    expect(await mgr.revokedEnrollment(),
+        (host: 'laptop--me@x.com', target: 'pc--me@x.com'));
+    await expectLater(enroll(), throwsA(isA<IdrSourceException>()));
+    expect(creates, 2);
+    expect(await mgr.revokedEnrollment(), isNull);
+    expect(await mgr.pendingEnrollment(),
+        (host: 'laptop--me@x.com', target: 'pc--me@x.com'));
+
+    // Revoked while this CLI never checked: enroll itself notices.
+    status = 'approved';
+    expect(await mgr.checkPendingEnrollment(), 'laptop--me@x.com');
+    status = 'rejected';
+    await expectLater(enroll(), throwsA(isA<IdrSourceException>()));
+    expect(creates, 3);
+
+    // --new: a new request even while approved.
+    status = 'approved';
+    expect(await mgr.checkPendingEnrollment(), 'laptop--me@x.com');
+    expect(await enroll(), 'laptop--me@x.com'); // approved: no new request
+    expect(creates, 3);
+    await expectLater(enroll(renew: true), throwsA(isA<IdrSourceException>()));
+    expect(creates, 4);
   });
 }

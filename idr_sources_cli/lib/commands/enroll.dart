@@ -18,6 +18,12 @@ class EnrollCommand extends Command<int> {
             'first. Not needed for an Enterprise Target: the request goes to '
             "the Target's organization from its name, no membership needed.",
       )
+      ..addFlag(
+        'new',
+        negatable: false,
+        help: 'Send a new request with a new key, even if this machine is '
+            'enrolled (after a revoke, or when a new certificate is wanted).',
+      )
       ..addOption(
         'zone',
         help: 'Join this zone of the organization (e.g. fin). Its admin '
@@ -79,13 +85,20 @@ class EnrollCommand extends Command<int> {
         if (zone != null && zone.isEmpty) zone = null;
         final shownZone = zone ?? targetZone;
         String host;
+        // --new only for the first request; later calls check that one.
+        var renew = argResults!['new'] as bool;
         Future<String> enrollOnce() => ui.task(
               'Enrolling with ${dnsFqhn(fqhn)}',
-              () => source.enroll(
-                fqhn: fqhn,
-                sourceLabel: argResults!['label'] as String?,
-                zone: zone,
-              ),
+              () {
+                final r = renew;
+                renew = false;
+                return source.enroll(
+                  fqhn: fqhn,
+                  sourceLabel: argResults!['label'] as String?,
+                  zone: zone,
+                  renew: r,
+                );
+              },
               done: (h) => 'Source device approved: $h',
             );
         try {

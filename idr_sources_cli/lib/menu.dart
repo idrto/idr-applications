@@ -34,6 +34,9 @@ Future<Menu> idrMenu() => withSource((source) async {
       news = '${e.message} Enroll again to send a new request.';
     }
   }
+  // The admin may have revoked this Source since: then it asks again.
+  if (enrolled != null && await source.checkRevoked()) enrolled = null;
+  final revoked = enrolled == null ? await source.revokedEnrollment() : null;
   final pending = enrolled == null ? await source.pendingEnrollment() : null;
   final target = source.state.fqhn;
   final asked = pending == null || pending.target.isEmpty ? null : pending.target;
@@ -46,11 +49,15 @@ Future<Menu> idrMenu() => withSource((source) async {
           : pending != null
           ? 'Source device: ${pending.host} is waiting for admin approval'
               '${asked == null ? '' : ' (${dnsFqhn(asked)})'}'
+          : revoked != null
+          ? 'Source device: ${revoked.host} was revoked by the admin'
           : 'Source device: not enrolled yet',
       ?news,
       if (target != null) 'Target: ${dnsFqhn(target)}',
       if (pending != null)
         'Next step: an admin of the Target approves it; then check again here.'
+      else if (revoked != null)
+        'Next step: request access again; an admin approves the new request.'
       else if (enrolled == null)
         'Next step: enroll this machine with a Target, then an admin approves it.',
       'Zones, approvals and revocation are managed with idr on the admin '
@@ -68,7 +75,17 @@ Future<Menu> idrMenu() => withSource((source) async {
             pending.host.split('--').first,
           ],
         )
-      else if (enrolled == null) ...[
+      else if (revoked != null && revoked.target.isNotEmpty)
+        (
+          'Request access again (${dnsFqhn(revoked.target)})',
+          () => [
+            'enroll',
+            revoked.target,
+            '--label',
+            revoked.host.split('--').first,
+          ],
+        ),
+      if (pending == null && enrolled == null) ...[
         (
           target == null
               ? 'Enroll this machine with a Target'

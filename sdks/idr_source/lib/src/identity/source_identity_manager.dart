@@ -12,7 +12,7 @@ import '../errors.dart';
 ///
 /// Stored as the exact JSON the Rust engine consumes
 /// (`ski`, `private_jwk`, `credential`, `cert_pem`, `chain_pem`), plus `fqhn`
-/// and `pull_token` while an enroll is pending.
+/// and `pull_token` (kept after approval to learn of a revoke).
 class SourceIdentityManager {
   SourceIdentityManager({
     required BillingAuthStorage storage,
@@ -42,6 +42,42 @@ class SourceIdentityManager {
   /// `label--entity` this identity was enrolled for (approved or pending).
   Future<String?> enrolledHost() async => (await _load())?['fqhn'] as String?;
 
+  /// Whether billing revoked the approved identity kept here: one enroll-pull
+  /// with the token kept since approval (`rejected` = revoked). Then the dead
+  /// key is dropped, keeping only `(host, target)` for asking again. False
+  /// when not approved, approved before tokens were kept, or offline.
+  Future<bool> checkRevoked() async {
+    final s = await _load();
+    if (s == null || !await _revoked(s)) return false;
+    await _save({
+      'fqhn': s['fqhn'],
+      if (s['target'] != null) 'target': s['target'],
+      'revoked': true,
+    });
+    return true;
+  }
+
+  /// A Source the admin revoked (seen by [checkRevoked]): `(host, target)`.
+  Future<({String host, String target})?> revokedEnrollment() async {
+    final s = await _load();
+    final host = s?['fqhn'];
+    if (s?['revoked'] != true || host is! String) return null;
+    final target = s!['target'];
+    return (host: host, target: target is String ? target : '');
+  }
+
+  Future<bool> _revoked(Map<String, dynamic> s) async {
+    final token = s['pull_token'];
+    if (token is! String || (s['credential'] as Map?)?.isNotEmpty != true) {
+      return false;
+    }
+    try {
+      return await _enroll.enrollPull(pullToken: token) is EnrollPullRejected;
+    } catch (_) {
+      return false; // Offline: nothing known.
+    }
+  }
+
   /// Enroll this machine as a Source for the Target at [targetFqhn]
   /// (`label--entity[.zone]`); [sourceLabel] defaults to the OS hostname.
   ///
@@ -50,18 +86,29 @@ class SourceIdentityManager {
   ///
   /// [zone]: ask to join that zone; its admin approves, and the Source then
   /// follows the zone's policy.
+  ///
+  /// An approved identity the admin has since revoked is replaced by a new
+  /// request with a fresh key; [renew] does that whatever its status (also
+  /// for identities approved before the status could be checked).
   Future<String> enroll({
     required String targetFqhn,
     String? sourceLabel,
     String? zone,
     Duration pullTimeout = const Duration(seconds: 10),
+    bool renew = false,
   }) async {
     final entityId = entityIdFromFqhn(targetFqhn);
     final label = _hostLabel(sourceLabel ?? Platform.localHostname);
     final host = '$label--$entityId';
 
     var stored = await _load();
-    if (stored != null && stored['fqhn'] != host) stored = null;
+    if (stored != null &&
+        (stored['fqhn'] != host ||
+            stored['ski'] == null || // only the record of a revoked identity
+            renew ||
+            await _revoked(stored))) {
+      stored = null;
+    }
 
     if (stored == null) {
       IdrCrypto crypto;
@@ -170,6 +217,7 @@ class SourceIdentityManager {
     final s = await _load();
     final token = s?['pull_token'];
     if (s == null || token is! String) return null;
+    if ((s['credential'] as Map?)?.isNotEmpty == true) return null;
     final EnrollPullResult pulled;
     try {
       pulled = await _enroll.enrollPull(pullToken: token);
@@ -207,10 +255,10 @@ class SourceIdentityManager {
             'platformRootPem',
             'platformCertCosign',
           }.contains(k));
+    // The pull token stays: later it tells this Source it was revoked.
     stored
       ..['credential'] = cred
-      ..['ski'] = approved.ski ?? stored['ski']
-      ..remove('pull_token');
+      ..['ski'] = approved.ski ?? stored['ski'];
     if (approved.certPem != null) stored['cert_pem'] = approved.certPem;
     if (approved.chainPem != null) stored['chain_pem'] = approved.chainPem;
     await _save(stored);

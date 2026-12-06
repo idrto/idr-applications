@@ -202,10 +202,14 @@ class IdrSource {
   /// Enroll this machine as a `machine_source` device for the Target at
   /// [fqhn] (defaults to last FQHN). Returns the Source locator `label--entity`.
   /// Throws `ENROLLMENT_PENDING` until the Target Admin approves.
+  ///
+  /// A certificate the admin revoked is replaced by a new request; [renew]
+  /// sends a new request whatever the current certificate's status.
   Future<String> enroll({
     String? fqhn,
     String? sourceLabel,
     String? zone,
+    bool renew = false,
   }) async {
     await _ensureAuthSession();
     final raw = (fqhn ?? _state.fqhn ?? await _prefs?.lastFqhn)?.trim();
@@ -222,6 +226,7 @@ class IdrSource {
         targetFqhn: target,
         sourceLabel: sourceLabel,
         zone: zone,
+        renew: renew,
       );
       await _prefs?.setLastFqhn(target);
       _publish(fqhn: target, clearAttention: true);
@@ -231,6 +236,15 @@ class IdrSource {
       rethrow;
     }
   }
+
+  /// Whether the admin revoked this Source's certificate (one check with
+  /// billing; false when offline or unknown). A revoked Source then shows as
+  /// not enrolled, and [revokedEnrollment] says what it had.
+  Future<bool> checkRevoked() => _identity.checkRevoked();
+
+  /// The Source the admin revoked: its `host` and the `target` it had asked.
+  Future<({String host, String target})?> revokedEnrollment() =>
+      _identity.revokedEnrollment();
 
   /// An enroll request still waiting for the admin (from an earlier run):
   /// this Source's `host` and the `target` it asked (empty when unknown).
