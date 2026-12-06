@@ -76,7 +76,9 @@ class _CreateZoneDialogState extends State<_CreateZoneDialog> {
   final _email = TextEditingController();
   String _parent = '';
   bool _delegate = false;
-  String? _error;
+  String? _error; // billing refused
+  String? _nameError;
+  String? _emailError;
   bool _busy = false;
 
   TargetController get c => widget.controller;
@@ -95,20 +97,20 @@ class _CreateZoneDialogState extends State<_CreateZoneDialog> {
 
   Future<void> _create() async {
     final n = _name.text.trim().toLowerCase();
-    if (!EnterpriseFqhn.isValidZoneLabel(n)) {
-      setState(() => _error = 'Use lowercase letters, numbers and hyphens.');
-      return;
-    }
-    // A revoked zone (no certificate) is brought back with a new one.
-    if (c.target.enterpriseZones.any((z) => z.pathKey == _path && z.hasCertificate)) {
-      setState(() => _error = 'Zone $_path already exists.');
-      return;
-    }
     final email = _email.text.trim().toLowerCase();
-    if (_delegate && !email.contains('@')) {
-      setState(() => _error = 'Enter the administrator email.');
-      return;
-    }
+    setState(() {
+      _error = null;
+      _nameError = n.isEmpty
+          ? 'Enter a zone name.'
+          : !EnterpriseFqhn.isValidZoneLabel(n)
+          ? 'Use lowercase letters, numbers and hyphens.'
+          // A revoked zone (no certificate) is brought back with a new one.
+          : c.target.enterpriseZones.any((z) => z.pathKey == _path && z.hasCertificate)
+          ? 'Zone $_path already exists.'
+          : null;
+      _emailError = _delegate ? emailProblem(email) : null;
+    });
+    if (_nameError != null || _emailError != null) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -142,11 +144,14 @@ class _CreateZoneDialogState extends State<_CreateZoneDialog> {
         IdrField(
           label: 'Zone name',
           required: true,
+          error: _nameError,
           child: IdrTextField(
             controller: _name,
             hint: 'e.g. fin',
             mono: true,
-            onChanged: (_) => setState(() => _error = null),
+            autofocus: true,
+            error: _nameError != null,
+            onChanged: (_) => setState(() => _error = _nameError = null),
           ),
         ),
         const SizedBox(height: 12),
@@ -206,12 +211,20 @@ class _CreateZoneDialogState extends State<_CreateZoneDialog> {
           const SizedBox(height: 4),
           IdrField(
             label: 'Administrator email',
-            child: IdrTextField(controller: _email, hint: 'admin@example.com'),
+            required: true,
+            error: _emailError,
+            child: IdrTextField(
+              controller: _email,
+              hint: 'admin@example.com',
+              keyboardType: TextInputType.emailAddress,
+              error: _emailError != null,
+              onChanged: (_) => setState(() => _error = _emailError = null),
+            ),
           ),
         ],
         if (_error != null) ...[
-          const SizedBox(height: 10),
-          Text(_error!, style: IdrText.body(size: 12, color: IdrColors.red600)),
+          const SizedBox(height: 12),
+          IdrAlert(tone: IdrTone.error, title: 'Zone not created', message: _error),
         ],
       ],
       actions: [
@@ -327,55 +340,12 @@ class _ZonesTabState extends State<_ZonesTab> {
   }
 
   Future<void> _personDialog(EnterpriseZone z) async {
-    final email = TextEditingController();
-    String role = 'auto';
-    final go = await showIdrDialog<bool>(
+    final added = await showDialog<bool>(
       context: context,
-      title: 'Add someone to ${z.pathKey}',
-      icon: Icons.person_add_alt,
-      actions: (ctx) => [
-        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
-        IdrButton(label: 'Add', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, true)),
-      ],
-      content: StatefulBuilder(
-        builder: (ctx, setLocal) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            IdrField(
-              label: 'Email',
-              required: true,
-              child: IdrTextField(controller: email, hint: 'name@acme.com'),
-            ),
-            const SizedBox(height: 12),
-            IdrField(
-              label: 'Role',
-              hint: 'Only the organization owner makes admins.',
-              child: IdrSelect<String>(
-                value: role,
-                options: const [
-                  IdrOption(
-                    value: 'auto',
-                    label: 'Admin if the zone has none, else member',
-                  ),
-                  IdrOption(value: 'admin', label: 'Zone admin'),
-                  IdrOption(value: 'member', label: 'Member'),
-                ],
-                onChanged: (v) => setLocal(() => role = v),
-              ),
-            ),
-          ],
-        ),
-      ),
+      barrierColor: const Color(0x33000000),
+      builder: (_) => _AddToZoneDialog(controller: c, zone: z.pathKey),
     );
-    if (go == true && email.text.contains('@')) {
-      await c.addToZone(
-        z.pathKey,
-        email.text.trim().toLowerCase(),
-        role: role == 'auto' ? null : role,
-      );
-      await _load();
-    }
-    email.dispose();
+    if (added == true) await _load();
   }
 
   Future<void> _revoke(EnterpriseZone z) async {
@@ -605,55 +575,19 @@ class _MembersTabState extends State<_MembersTab> {
   }
 
   Future<void> _invite() async {
-    final email = TextEditingController();
-    String role = 'member';
-    final go = await showIdrDialog<bool>(
+    final sent = await showDialog<bool>(
       context: context,
-      title: 'Invite to organization',
-      icon: Icons.mail_outline,
-      actions: (ctx) => [
-        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
-        IdrButton(label: 'Send invitation', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, true)),
-      ],
-      content: StatefulBuilder(
-        builder: (ctx, setLocal) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            IdrField(
-              label: 'Email',
-              required: true,
-              child: IdrTextField(controller: email, hint: 'name@acme.com'),
-            ),
-            const SizedBox(height: 12),
-            IdrField(
-              label: 'Role',
-              hint: role == 'admin'
-                  ? 'An org admin manages the whole organization. To give someone one zone only, add them to a zone.'
-                  : 'Members can enroll devices. Give them a zone under Zones.',
-              child: IdrSelect<String>(
-                value: role,
-                options: const [
-                  IdrOption(value: 'member', label: 'Member'),
-                  IdrOption(value: 'admin', label: 'Admin'),
-                ],
-                onChanged: (v) => setLocal(() => role = v),
-              ),
-            ),
-          ],
-        ),
+      barrierColor: const Color(0x33000000),
+      builder: (_) => _InviteDialog(
+        controller: c,
+        members: {
+          for (final m in _members ?? const <OrgMember>[])
+            if (m.email != null) m.email!.toLowerCase(),
+        },
+        invited: {for (final i in _invites) i.email.toLowerCase(): i},
       ),
     );
-    if (go == true && email.text.contains('@')) {
-      await c.run(
-        'Inviting',
-        () => c.target.inviteOrganizationMember(
-          email: email.text.trim(),
-          role: role,
-        ),
-      );
-      await _load();
-    }
-    email.dispose();
+    if (sent == true) await _load();
   }
 
   Future<void> _setRole(OrgMember m, String role) async {
@@ -758,10 +692,10 @@ class _MembersTabState extends State<_MembersTab> {
           const IdrSectionTitle(label: 'Pending invitations'),
           IdrCard(
             child: IdrTable(
-              columns: const ['Email', 'Role'],
+              columns: const ['Email', 'Role', 'Expires'],
               rows: [
                 for (final i in _invites)
-                  IdrTableRow(cells: [Text(i.email), Text(i.role)]),
+                  IdrTableRow(cells: [Text(i.email), Text(i.role), Text(_expires(i.expiresAt))]),
               ],
             ),
           ),
@@ -769,4 +703,264 @@ class _MembersTabState extends State<_MembersTab> {
       ],
     );
   }
+}
+
+/// Time left on an invitation: "in 6 days", "in 5 hours", "Expired".
+String _expires(DateTime? at, [DateTime? now]) {
+  if (at == null) return '—';
+  final left = at.difference(now ?? DateTime.now());
+  if (left <= Duration.zero) return 'Expired';
+  if (left.inDays >= 1) return 'in ${left.inDays} day${left.inDays == 1 ? '' : 's'}';
+  if (left.inHours >= 1) return 'in ${left.inHours} hour${left.inHours == 1 ? '' : 's'}';
+  return 'in ${left.inMinutes.clamp(1, 59)} min';
+}
+
+final _emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@.]+$');
+
+/// Problem with a typed email, or null when it can be sent.
+String? emailProblem(String raw) {
+  final e = raw.trim();
+  if (e.isEmpty) return 'Enter an email address.';
+  if (!_emailPattern.hasMatch(e)) return 'Enter a valid email address, like name@acme.com.';
+  return null;
+}
+
+/// Invite: checked here first (format, already a member, already invited),
+/// then sent; the dialog stays open while sending and shows billing's
+/// refusal inline.
+class _InviteDialog extends StatefulWidget {
+  const _InviteDialog({required this.controller, required this.members, required this.invited});
+
+  final TargetController controller;
+  final Set<String> members;
+  final Map<String, OrgInvitation> invited;
+
+  @override
+  State<_InviteDialog> createState() => _InviteDialogState();
+}
+
+class _InviteDialogState extends State<_InviteDialog> {
+  final _email = TextEditingController();
+  String _role = 'member';
+  int _days = 7;
+  String? _emailError;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  String? _check() {
+    final email = _email.text.trim().toLowerCase();
+    final problem = emailProblem(email);
+    if (problem != null) return problem;
+    if (widget.members.contains(email)) return '$email is already a member of this organization.';
+    final pending = widget.invited[email];
+    if (pending != null) {
+      return '$email already has a pending invitation (expires ${_expires(pending.expiresAt)}).';
+    }
+    return null;
+  }
+
+  Future<void> _send() async {
+    final problem = _check();
+    setState(() {
+      _emailError = problem;
+      _error = null;
+    });
+    if (problem != null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.target.inviteOrganizationMember(
+        email: _email.text.trim().toLowerCase(),
+        role: _role,
+        expiresInDays: _days,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) setState(() => _error = describeError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IdrFormDialog(
+        title: 'Invite to organization',
+        icon: Icons.mail_outline,
+        body: [
+          IdrField(
+            label: 'Email',
+            required: true,
+            error: _emailError,
+            child: IdrTextField(
+              controller: _email,
+              hint: 'name@acme.com',
+              keyboardType: TextInputType.emailAddress,
+              autofocus: true,
+              enabled: !_busy,
+              error: _emailError != null,
+              onChanged: (_) {
+                if (_emailError != null || _error != null) {
+                  setState(() => _emailError = _error = null);
+                }
+              },
+              onSubmitted: (_) => _send(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          IdrField(
+            label: 'Role',
+            hint: _role == 'admin'
+                ? 'An org admin manages the whole organization. To give someone one zone only, add them to a zone.'
+                : 'Members can enroll devices. Give them a zone under Zones.',
+            child: IdrSelect<String>(
+              value: _role,
+              options: const [
+                IdrOption(value: 'member', label: 'Member'),
+                IdrOption(value: 'admin', label: 'Admin'),
+              ],
+              onChanged: (v) => setState(() => _role = v),
+            ),
+          ),
+          const SizedBox(height: 12),
+          IdrField(
+            label: 'Invitation expires in',
+            child: IdrSelect<int>(
+              value: _days,
+              options: const [
+                IdrOption(value: 1, label: '24 hours'),
+                IdrOption(value: 7, label: '7 days'),
+                IdrOption(value: 30, label: '30 days'),
+              ],
+              onChanged: (v) => setState(() => _days = v),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            IdrAlert(tone: IdrTone.error, title: 'Invitation not sent', message: _error),
+          ],
+        ],
+        actions: [
+          IdrButton(
+            label: 'Cancel',
+            variant: IdrButtonVariant.ghost,
+            onPressed: _busy ? null : () => Navigator.pop(context),
+          ),
+          IdrButton(
+            label: 'Send invitation',
+            variant: IdrButtonVariant.primary,
+            loading: _busy,
+            onPressed: _busy ? null : _send,
+          ),
+        ],
+      );
+}
+
+/// Add someone to a zone: email checked first, refusal shown inline.
+class _AddToZoneDialog extends StatefulWidget {
+  const _AddToZoneDialog({required this.controller, required this.zone});
+
+  final TargetController controller;
+  final String zone;
+
+  @override
+  State<_AddToZoneDialog> createState() => _AddToZoneDialogState();
+}
+
+class _AddToZoneDialogState extends State<_AddToZoneDialog> {
+  final _email = TextEditingController();
+  String _role = 'auto';
+  String? _emailError;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    final problem = emailProblem(_email.text);
+    setState(() {
+      _emailError = problem;
+      _error = null;
+    });
+    if (problem != null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.target.setZoneRole(
+        zone: widget.zone,
+        email: _email.text.trim().toLowerCase(),
+        role: _role == 'auto' ? null : _role,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) setState(() => _error = describeError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IdrFormDialog(
+        title: 'Add someone to ${widget.zone}',
+        icon: Icons.person_add_alt,
+        body: [
+          IdrField(
+            label: 'Email',
+            required: true,
+            error: _emailError,
+            child: IdrTextField(
+              controller: _email,
+              hint: 'name@acme.com',
+              keyboardType: TextInputType.emailAddress,
+              autofocus: true,
+              enabled: !_busy,
+              error: _emailError != null,
+              onChanged: (_) {
+                if (_emailError != null || _error != null) {
+                  setState(() => _emailError = _error = null);
+                }
+              },
+              onSubmitted: (_) => _add(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          IdrField(
+            label: 'Role',
+            hint: 'Only the organization owner makes admins.',
+            child: IdrSelect<String>(
+              value: _role,
+              options: const [
+                IdrOption(value: 'auto', label: 'Admin if the zone has none, else member'),
+                IdrOption(value: 'admin', label: 'Zone admin'),
+                IdrOption(value: 'member', label: 'Member'),
+              ],
+              onChanged: (v) => setState(() => _role = v),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            IdrAlert(tone: IdrTone.error, title: 'Not added', message: _error),
+          ],
+        ],
+        actions: [
+          IdrButton(
+            label: 'Cancel',
+            variant: IdrButtonVariant.ghost,
+            onPressed: _busy ? null : () => Navigator.pop(context),
+          ),
+          IdrButton(
+            label: 'Add',
+            variant: IdrButtonVariant.primary,
+            loading: _busy,
+            onPressed: _busy ? null : _add,
+          ),
+        ],
+      );
 }

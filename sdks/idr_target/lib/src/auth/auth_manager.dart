@@ -172,8 +172,10 @@ class AuthManager {
   Future<void> inviteOrganizationMember({
     required String email,
     String role = 'member',
+    int? expiresInDays,
   }) =>
-      _org(() => _client.inviteOrganizationMember(email: email, role: role));
+      _org(() => _client.inviteOrganizationMember(
+          email: email, role: role, expiresInDays: expiresInDays));
 
   Future<void> updateOrganizationMemberRole({
     required String memberId,

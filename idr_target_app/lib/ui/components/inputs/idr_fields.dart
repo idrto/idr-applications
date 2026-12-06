@@ -6,11 +6,16 @@ InputDecoration idrInputDecoration({
   String? hint,
   Widget? prefix,
   bool readOnly = false,
+  bool error = false,
 }) {
   final border = OutlineInputBorder(
     borderRadius: BorderRadius.circular(IdrRadius.sm),
     borderSide: BorderSide(
-      color: readOnly ? IdrColors.zinc200 : IdrColors.zinc300,
+      color: error
+          ? IdrColors.red600
+          : readOnly
+          ? IdrColors.zinc200
+          : IdrColors.zinc300,
     ),
   );
   return InputDecoration(
@@ -27,7 +32,7 @@ InputDecoration idrInputDecoration({
     enabledBorder: border,
     focusedBorder: OutlineInputBorder(
       borderRadius: BorderRadius.circular(IdrRadius.sm),
-      borderSide: const BorderSide(color: IdrColors.accent),
+      borderSide: BorderSide(color: error ? IdrColors.red600 : IdrColors.accent),
     ),
     disabledBorder: border,
   );
@@ -45,6 +50,10 @@ class IdrTextField extends StatelessWidget {
     this.mono = false,
     this.keyboardType,
     this.suffix,
+    this.error = false,
+    this.autofocus = false,
+    this.enabled = true,
+    this.onSubmitted,
   }) : assert(
          controller == null || value == null,
          'Pass a controller or a value, not both.',
@@ -62,6 +71,12 @@ class IdrTextField extends StatelessWidget {
   /// At the end of the field, e.g. a show-password toggle.
   final Widget? suffix;
 
+  /// Red border (the message goes in [IdrField.error]).
+  final bool error;
+  final bool autofocus;
+  final bool enabled;
+  final ValueChanged<String>? onSubmitted;
+
   @override
   Widget build(BuildContext context) {
     final style = mono
@@ -73,12 +88,16 @@ class IdrTextField extends StatelessWidget {
       onChanged: onChanged,
       obscureText: obscure,
       readOnly: readOnly,
+      enabled: enabled,
+      autofocus: autofocus,
+      onFieldSubmitted: onSubmitted,
       keyboardType: keyboardType,
       style: style,
       cursorColor: IdrColors.accent,
       decoration: idrInputDecoration(
         hint: hint,
         readOnly: readOnly,
+        error: error,
       ).copyWith(suffixIcon: suffix),
     );
   }
@@ -171,12 +190,16 @@ class IdrField extends StatelessWidget {
     required this.child,
     this.hint,
     this.required = false,
+    this.error,
   });
 
   final String label;
   final Widget child;
   final String? hint;
   final bool required;
+
+  /// Shown in red under the field, in place of [hint].
+  final String? error;
 
   @override
   Widget build(BuildContext context) {
@@ -186,7 +209,25 @@ class IdrField extends StatelessWidget {
         IdrFieldLabel(label: label, required: required),
         const SizedBox(height: 4),
         child,
-        if (hint != null) ...[
+        if (error != null) ...[
+          const SizedBox(height: 4),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(Icons.error_outline, size: 14, color: IdrColors.red600),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  error!,
+                  style: IdrText.body(size: 12, color: IdrColors.red600, height: 1.4),
+                ),
+              ),
+            ],
+          ),
+        ] else if (hint != null) ...[
           const SizedBox(height: 4),
           Text(
             hint!,

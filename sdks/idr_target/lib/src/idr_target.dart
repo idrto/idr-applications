@@ -669,11 +669,14 @@ class IdrTarget {
   Future<List<OrgInvitation>> listOrganizationInvitations() =>
       _auth.listOrganizationInvitations();
 
+  /// [expiresInDays]: 1, 7 or 30; null = billing's default (48 hours).
   Future<void> inviteOrganizationMember({
     required String email,
     String role = 'member',
+    int? expiresInDays,
   }) =>
-      _auth.inviteOrganizationMember(email: email, role: role);
+      _auth.inviteOrganizationMember(
+          email: email, role: role, expiresInDays: expiresInDays);
 
   Future<void> updateOrganizationMemberRole({
     required String memberId,

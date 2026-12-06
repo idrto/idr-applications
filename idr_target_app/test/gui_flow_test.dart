@@ -9,6 +9,7 @@ import 'package:idr_target/idr_target.dart';
 import 'package:idr_target_app/main.dart';
 import 'package:idr_target_app/screens/ca_backup_screens.dart';
 import 'package:idr_target_app/screens/home/approvals_section.dart';
+import 'package:idr_target_app/screens/home/org_section.dart';
 import 'package:idr_target_app/screens/home/approved_devices.dart';
 import 'package:idr_target_app/screens/home/home_screen.dart';
 import 'package:idr_target_app/screens/home/service_access_card.dart';
@@ -1296,5 +1297,92 @@ void main() {
         expect(find.text('Allowed'), findsNothing);
       });
     });
+  });
+
+  testWidgets('invite dialog: checks the email inline and stays open until sent', (t) async {
+    final sent = <Map<String, dynamic>>[];
+    final c = (await t.runAsync(
+      () => _controller(
+        signedIn: true,
+        org: (slug: 'acme', name: 'Acme', role: 'owner'),
+        extra: (req) async {
+          final p = req.url.path;
+          if (p == '/api/auth/organization/list-members') {
+            return _json({
+              'members': [
+                {'id': 'm1', 'role': 'owner', 'user': {'email': 'boss@acme.com'}},
+              ],
+            });
+          }
+          if (p == '/api/auth/organization/get-full-organization') {
+            return _json({'invitations': [
+              {
+                'id': 'i1',
+                'email': 'pending@acme.com',
+                'role': 'member',
+                'status': 'pending',
+                'expiresAt': DateTime.now().add(const Duration(days: 3, hours: 1)).toIso8601String(),
+              },
+            ]});
+          }
+          if (p == '/api/auth/organization/invite-member') {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            if (body['email'] == 'blocked@acme.com') {
+              return _json({'message': 'You are not allowed to invite users to this organization'}, 403);
+            }
+            sent.add(body);
+            return _json({'id': 'i2', ...body});
+          }
+          return null;
+        },
+      ),
+    ))!;
+    await t.runAsync(c.boot);
+    await t.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: OrganizationSection(controller: c)))));
+    await t.tap(find.text('Members'));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    expect(find.text('in 3 days'), findsOneWidget, reason: 'Expires column');
+
+    await t.tap(find.text('Invite'));
+    await t.pumpAndSettle();
+    final email = find.byType(TextFormField).first;
+    Future<void> send(String text) async {
+      await t.enterText(email, text);
+      await t.tap(find.widgetWithText(IdrButton, 'Send invitation'));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pumpAndSettle();
+    }
+
+    await send('');
+    expect(find.text('Enter an email address.'), findsOneWidget);
+    await send('not-an-email');
+    expect(find.textContaining('Enter a valid email address'), findsOneWidget);
+    await send('Boss@acme.com');
+    expect(find.text('boss@acme.com is already a member of this organization.'), findsOneWidget);
+    await send('pending@acme.com');
+    expect(find.textContaining('already has a pending invitation (expires in 3 days)'), findsOneWidget);
+    expect(sent, isEmpty, reason: 'nothing sent while the form is wrong');
+
+    // Billing refuses: the dialog stays open and says why.
+    await send('blocked@acme.com');
+    expect(find.text('Invitation not sent'), findsOneWidget);
+    expect(find.textContaining('not allowed to invite'), findsOneWidget);
+    expect(find.text('Invite to organization'), findsOneWidget);
+
+    // Typing clears the error; a good address goes out with the chosen lifetime.
+    await t.enterText(email, 'new@acme.com');
+    await t.pump();
+    expect(find.text('Invitation not sent'), findsNothing);
+    await t.tap(find.text('7 days'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('30 days').last);
+    await t.pumpAndSettle();
+    await send('new@acme.com');
+    expect(sent.single, containsPair('email', 'new@acme.com'));
+    expect(sent.single, containsPair('expiresInDays', 30));
+    expect(find.text('Invite to organization'), findsNothing, reason: 'closed after sending');
   });
 }
