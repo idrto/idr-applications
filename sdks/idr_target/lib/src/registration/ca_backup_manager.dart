@@ -149,6 +149,35 @@ class CaBackupManager {
     );
   }
 
+  /// The root CA from a backup, validated like a restore but stored
+  /// nowhere: for signing one device CA (V1 R2) and then forgetting it.
+  Future<Map<String, dynamic>> openRoot(
+    File file, {
+    required IdrAuthSession session,
+    required String password,
+    required String accountEntityId,
+  }) async {
+    final text = await file.readAsString();
+    final restored = _native().caBackupRestore(
+      file: text,
+      password: password,
+      evidenceJson: await _enroll.caRecoveryEvidence(session: session),
+      contextJson: jsonEncode({
+        'accountEntityId': accountEntityId,
+        'package': 'enterprise',
+        'pinnedPlatformSki': _pin,
+        'allowUnpinned': _allowUnpinned,
+        // Nothing is restored here, so nothing local can conflict.
+        'local': {'adminCa': null, 'zoneCas': <String, dynamic>{}},
+      }),
+    );
+    final root = (jsonDecode(restored) as Map)['adminCa'];
+    if (root is! Map || root['privateJwk'] is! Map) {
+      throw const CaBackupException('no_root', 'This backup holds no root CA.');
+    }
+    return Map<String, dynamic>.from(root);
+  }
+
   /// Validate [file] against the control plane and store its CAs. Returns
   /// what was restored. Nothing is written unless Rust accepts every check.
   Future<CaBackupHeader> restoreFrom(

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../target/target_controller.dart';
 import '../../ui/index.dart';
 import '../../widgets/common.dart';
+import 'service_access_card.dart';
 
 class ServicesSection extends StatefulWidget {
   const ServicesSection({super.key, required this.controller, this.onRegister});
@@ -170,6 +171,14 @@ class _ServicesSectionState extends State<ServicesSection> {
           ),
         ),
         if (services.any((s) => s.onWeb)) _browserCard(c),
+        // Enterprise: who may use which service (enforced on connect).
+        if (c.plan == IdrBusinessPlan.enterprise &&
+            c.registration!.enrollPullToken == null)
+          ServiceAccessCard(
+            controller: c,
+            target: c.registration!.verifiedFqhn,
+            services: {for (final s in services) s.id: s.name},
+          ),
         if (services.isEmpty)
           IdrCard(
             child: IdrEmpty(

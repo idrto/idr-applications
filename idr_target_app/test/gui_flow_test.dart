@@ -11,6 +11,7 @@ import 'package:idr_target_app/screens/ca_backup_screens.dart';
 import 'package:idr_target_app/screens/home/approvals_section.dart';
 import 'package:idr_target_app/screens/home/approved_devices.dart';
 import 'package:idr_target_app/screens/home/home_screen.dart';
+import 'package:idr_target_app/screens/home/service_access_card.dart';
 import 'package:idr_target_app/screens/home/services_section.dart';
 import 'package:idr_target_app/target/target_controller.dart';
 import 'package:idr_target_app/ui/components/buttons/idr_button.dart';
@@ -51,8 +52,15 @@ Future<TargetController> _controller({
   List<String>? revoked,
   bool registered = false,
   bool trialExpired = false,
+  String planName = 'IDR Personal bundle',
+  TargetOrg? org,
+  Map<String, dynamic>? myZones,
+  Future<http.Response?> Function(http.Request req)? extra,
 }) async {
   final store = SessionStore(storage: _MemoryStorage(), prefix: 't');
+  if (org != null) {
+    await store.writeJson('idrt.org', {'slug': org.slug, 'name': org.name, 'role': org.role});
+  }
   if (signedIn) {
     await store.saveSession(
       const IdrAuthSession(token: 'tok', email: 'me@example.com'),
@@ -66,12 +74,17 @@ Future<TargetController> _controller({
     });
   }
   final client = MockClient((req) async {
+    final hit = await extra?.call(req);
+    if (hit != null) return hit;
     if (req.url.path == '/api/auth/.well-known/oauth-providers') {
       return _json({
         'providers': [
           for (final p in providers) {'id': p, 'enabled': true},
         ],
       });
+    }
+    if (req.url.path == '/api/auth/delegate-permissions/my-zones') {
+      return myZones == null ? _json({'error': 'NOT_REGISTERED'}, 400) : _json(myZones);
     }
     if (req.url.path == '/api/auth/delegate-permissions/entity') {
       return _json({'exists': rootElsewhere});
@@ -143,7 +156,7 @@ Future<TargetController> _controller({
             ? [
                 {
                   'subscriptionStatus': 'active',
-                  'plan': {'name': 'IDR Personal bundle'},
+                  'plan': {'name': planName},
                   'currentPeriodEnd': '2027-01-10T10:00:00.000Z',
                 },
               ]
@@ -539,7 +552,7 @@ void main() {
 
     await t.tap(find.text('Approve device'));
     await t.pumpAndSettle();
-    expect(result, (action: 'approve', zone: ''));
+    expect(result, (access: null, action: 'approve', zone: ''));
   });
 
   testWidgets('approved devices: non-owners see why, and no actions', (t) async {
@@ -750,6 +763,115 @@ void main() {
     });
   });
 
+  group('enterprise overview', () {
+    Future<TargetController> show(
+      WidgetTester t, {
+      required bool registered,
+      required String path,
+      String orgRole = 'owner',
+      List<Map<String, dynamic>>? zones,
+    }) async {
+      final c = (await t.runAsync(
+        () => _controller(
+          signedIn: true,
+          covered: true,
+          registered: registered,
+          planName: 'IDR Enterprise bundle',
+          org: (slug: 'acme', name: 'Acme', role: orgRole),
+          myZones: zones == null ? null : {'entityId': 'acme', 'owner': false, 'zones': zones},
+          user: TargetUserState(
+            planCode: IdrBusinessPlan.enterprise.planCode,
+            accountPath: path,
+            enterpriseCaRole: 'root',
+          ),
+        ),
+      ))!;
+      await t.runAsync(c.boot);
+      await t.binding.setSurfaceSize(const Size(1000, 1000));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: OverviewSection(controller: c, onGoto: (_) {})),
+        ),
+      ));
+      await t.pump();
+      return c;
+    }
+
+    Future<void> openDialog(WidgetTester t, String button) async {
+      await t.tap(find.text(button));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pumpAndSettle();
+    }
+
+    Map<String, dynamic> zone(String z, String role) => {'zone': z, 'role': role, 'exists': true};
+
+    testWidgets('root admin: admin device ready, Target optional, host name only', (t) async {
+      await show(t, registered: false, path: 'rootAdmin');
+      expect(find.text('No zones yet'), findsOneWidget);
+      expect(find.text('Create zone'), findsOneWidget);
+      expect(find.text('Certificate authority'), findsOneWidget);
+      expect(find.text('Admin device ready'), findsOneWidget);
+      expect(find.textContaining('Host name', findRichText: true), findsNothing, reason: 'no inline registration form');
+      expect(find.text('Published services'), findsNothing, reason: 'no statistic cards');
+      await openDialog(t, 'Use this device as a Target');
+      expect(find.text('Register this device'), findsOneWidget);
+      expect(find.textContaining('Host name', findRichText: true), findsOneWidget);
+      expect(find.text('Zone'), findsNothing, reason: 'root scope is automatic');
+      expect(find.textContaining('Join entity'), findsNothing);
+      expect(find.text('ADVANCED SETTINGS'), findsNothing);
+    });
+
+    testWidgets('member in one zone: zone used automatically', (t) async {
+      await show(t, registered: false, path: 'joinTarget', orgRole: 'member', zones: [zone('fin', 'member')]);
+      await openDialog(t, 'Register device');
+      expect(find.text('Zone'), findsNothing);
+      expect(find.text('workstation.fin--acme.idr.to'), findsOneWidget);
+    });
+
+    testWidgets('member in several zones: selector limited to them, no root', (t) async {
+      await show(
+        t,
+        registered: false,
+        path: 'joinTarget',
+        orgRole: 'member',
+        zones: [zone('fin', 'member'), zone('ops', 'admin'), {'zone': 'new', 'role': 'admin', 'exists': false}],
+      );
+      // Admin of `ops`: a zone admin's home, no host needed (registering is optional).
+      expect(find.text('Your zones'), findsOneWidget);
+      expect(find.text('Zone admin device'), findsOneWidget);
+      await openDialog(t, 'Use this device as a Target');
+      expect(find.text('Zone'), findsOneWidget);
+      expect(find.text('fin (member)'), findsOneWidget);
+      expect(find.text('Organization root'), findsNothing);
+    });
+
+    testWidgets('member without a zone: told why, cannot register', (t) async {
+      await show(t, registered: false, path: 'joinTarget', orgRole: 'member', zones: []);
+      await openDialog(t, 'Register device');
+      expect(find.text('No zone yet'), findsOneWidget);
+      await t.enterText(find.byType(TextFormField).first, 'laptop');
+      await t.pump();
+      expect(t.widget<IdrButton>(find.widgetWithText(IdrButton, 'Register device').last).onPressed, isNull);
+    });
+
+    testWidgets('registerMachine refuses the org root for a zone member', (t) async {
+      final c = await show(t, registered: false, path: 'joinTarget', orgRole: 'member', zones: [zone('fin', 'member')]);
+      await t.runAsync(() => c.registerMachine('laptop'));
+      expect(c.error, contains('organization owners and admins'));
+      await t.runAsync(() => c.registerMachine('laptop', zone: 'ops'));
+      expect(c.error, contains('no role in zone ops'));
+    });
+
+    testWidgets('registered Target: status instead of Register, no Create zone', (t) async {
+      await show(t, registered: true, path: 'joinTarget');
+      expect(find.text('Register device'), findsNothing);
+      expect(find.byKey(const Key('device_status')), findsOneWidget);
+      expect(find.text('Create zone'), findsNothing);
+      expect(find.text('Certificate authority'), findsNothing);
+    });
+  });
+
   testWidgets('diagnostics page: four checks, not run until asked', (t) async {
     await t.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -954,5 +1076,225 @@ void main() {
     expect(canBill('owner'), isTrue);
     expect(canBill('admin'), isTrue);
     expect(canBill('member'), isFalse);
+  });
+
+  group('Enterprise V1 widgets', () {
+    Future<Object?> review(
+      WidgetTester t,
+      EnrollmentRequest r, {
+      required List<({String host, String? zone})> targets,
+      required Future<void> Function() act,
+    }) async {
+      Object? result;
+      await t.binding.setSurfaceSize(const Size(1280, 1000));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () async => result = await showDialog<Object>(
+              context: ctx,
+              builder: (_) => ReviewRequestDialog(
+                request: r,
+                targets: targets,
+                enterprise: true,
+              ),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ));
+      await t.tap(find.text('open'));
+      await t.pumpAndSettle();
+      await act();
+      return result;
+    }
+
+    EnrollmentRequest source() => EnrollmentRequest(
+          id: 'req-9',
+          hostLabel: 'pc',
+          requesterEmail: 'x@partner.com',
+          csrPem: '',
+          submittedAt: DateTime.now(),
+          verifiedFqhn: 'pc--x-40partner-2ecom.idr.to',
+          subjectSki: 'aa:bb',
+          kind: 'machine_source',
+          zonePath: const ['fin'],
+          target: 't1.fin--acme.idr.to',
+        );
+    const targets = [
+      (host: 't1.fin--acme.idr.to', zone: 'fin'),
+      (host: 't2.fin--acme.idr.to', zone: 'fin'),
+      (host: 't3.ops--acme.idr.to', zone: 'ops'),
+    ];
+
+    testWidgets('W-17 Source approval: requested Target by default', (t) async {
+      final result = await review(t, source(), targets: targets, act: () async {
+        expect(find.text('Target access'), findsOneWidget);
+        expect(find.text('All Targets in zone fin'), findsOneWidget);
+        expect(find.text('Includes current and future Targets, not sub-zones.'), findsOneWidget);
+        await t.tap(find.text('Approve device'));
+        await t.pumpAndSettle();
+      });
+      final r = result as ({SourceTargetAccess? access, String action, String zone});
+      expect(r.action, 'approve');
+      expect(r.zone, 'fin', reason: 'a zoned request is signed in its own zone');
+      expect(r.access!.mode, SourceTargetMode.requested);
+    });
+
+    testWidgets('W-17 selected Targets: requested pre-picked, cross-zone explicit, empty refused', (t) async {
+      final result = await review(t, source(), targets: targets, act: () async {
+        await t.tap(find.text('Selected Targets'));
+        await t.pumpAndSettle();
+        expect(find.text('Other zones (explicit cross-zone access)'), findsOneWidget);
+        expect(find.text('t3.ops--acme.idr.to'), findsOneWidget);
+        // Untick the pre-picked requested Target: nothing selected is refused.
+        await t.ensureVisible(find.text('t1.fin--acme.idr.to'));
+        await t.tap(find.text('t1.fin--acme.idr.to'));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.text('Approve device'));
+        await t.tap(find.text('Approve device'));
+        await t.pumpAndSettle();
+        expect(find.text('Select at least one Target.'), findsOneWidget);
+        expect(find.text('Review access request'), findsOneWidget, reason: 'no false success');
+        await t.ensureVisible(find.text('t2.fin--acme.idr.to'));
+        await t.tap(find.text('t2.fin--acme.idr.to'));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.text('Approve device'));
+        await t.tap(find.text('Approve device'));
+        await t.pumpAndSettle();
+      });
+      final r = result as ({SourceTargetAccess? access, String action, String zone});
+      expect(r.access!.mode, SourceTargetMode.selected);
+      expect(r.access!.targets, ['t2.fin--acme.idr.to']);
+    });
+
+    testWidgets('W-17 whole zone and reject carry no access', (t) async {
+      var result = await review(t, source(), targets: targets, act: () async {
+        await t.tap(find.text('All Targets in zone fin'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Approve device'));
+        await t.pumpAndSettle();
+      });
+      expect((result as dynamic).access.mode, SourceTargetMode.zone);
+      result = await review(t, source(), targets: targets, act: () async {
+        await t.tap(find.text('Reject'));
+        await t.pumpAndSettle();
+      });
+      expect((result as dynamic).action, 'reject');
+      expect((result as dynamic).access, isNull);
+    });
+
+    group('W-18/W-19/W-22 service permissions', () {
+      Future<List<Map<String, dynamic>>> show(
+        WidgetTester t, {
+        int loadStatus = 200,
+        int saveStatus = 200,
+      }) async {
+        final saved = <Map<String, dynamic>>[];
+        final c = (await t.runAsync(() => _controller(
+              signedIn: true,
+              extra: (req) async {
+                if (req.url.path != '/api/auth/delegate-permissions/target-services') {
+                  return null;
+                }
+                if (req.method == 'POST') {
+                  if (saveStatus != 200) return _json({'error': 'POLICY_FORBIDDEN'}, saveStatus);
+                  saved.add(jsonDecode(req.body) as Map<String, dynamic>);
+                  return _json({'ok': true});
+                }
+                if (loadStatus != 200) return _json({'error': 'TARGET_NOT_FOUND'}, loadStatus);
+                return _json({
+                  'policy': {
+                    'all': false,
+                    // Stored by permanent service ID (fix 2); the card shows names.
+                    'services': ['id-ssh'],
+                    'version': 3,
+                    'sources': {
+                      'ski-a': {'all': false, 'rules': {'id-ssh': 'deny', 'id-pg': 'allow'}},
+                    },
+                  },
+                  'sources': [
+                    {'ski': 'ski-a', 'host': 'pc-a--x-40partner-2ecom.idr.to', 'requestedBy': 'x@partner.com', 'external': true},
+                    {'ski': 'ski-b', 'host': 'pc-b.fin--acme.idr.to'},
+                  ],
+                });
+              },
+            )))!;
+        await t.runAsync(c.boot);
+        await t.binding.setSurfaceSize(const Size(1400, 1000));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        await t.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ServiceAccessCard(
+                controller: c,
+                target: 't1.fin--acme.idr.to',
+                services: const {'id-ssh': 'ssh', 'id-pg': 'postgresql'},
+              ),
+            ),
+          ),
+        ));
+        for (var i = 0; i < 5; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await t.pump();
+        }
+        return saved;
+      }
+
+      testWidgets('W-18 global + per-Source rules show effective access', (t) async {
+        await show(t);
+        expect(find.text('Global policy'), findsOneWidget);
+        expect(find.text('Selected services'), findsOneWidget);
+        expect(find.textContaining('outside the org'), findsOneWidget, reason: 'external SSO Source marked');
+        // ski-a: ssh denied (explicit deny beats global allow), postgresql allowed.
+        // ski-b: inherits: ssh allowed, postgresql denied.
+        expect(find.text('Allowed'), findsNWidgets(2));
+        expect(find.text('Denied'), findsNWidgets(2));
+        expect(
+          t.widget<IdrButton>(find.widgetWithText(IdrButton, 'Save permissions')).onPressed,
+          isNull,
+          reason: 'nothing to save before an edit',
+        );
+      });
+
+      testWidgets('W-19 save posts the edited policy', (t) async {
+        final saved = await show(t);
+        await t.tap(find.byType(Checkbox).first); // global: allow postgresql
+        await t.pump();
+        await t.tap(find.text('Save permissions'));
+        for (var i = 0; i < 5; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await t.pump();
+        }
+        expect(saved, hasLength(1));
+        final policy = saved.single['policy'] as Map;
+        expect(policy['services'], ['id-pg', 'id-ssh']);
+        expect((policy['sources'] as Map)['ski-a']['rules'], {'id-ssh': 'deny', 'id-pg': 'allow'});
+        expect(find.text('Service access saved'), findsOneWidget);
+      });
+
+      testWidgets('W-19 save failure keeps edits, says not saved', (t) async {
+        final saved = await show(t, saveStatus: 403);
+        await t.tap(find.byType(Checkbox).first);
+        await t.pump();
+        await t.tap(find.text('Save permissions'));
+        for (var i = 0; i < 5; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await t.pump();
+        }
+        expect(saved, isEmpty);
+        expect(find.text('Not saved'), findsOneWidget);
+        expect(find.text('Global policy'), findsOneWidget, reason: 'matrix and edits stay');
+        expect(t.widget<Checkbox>(find.byType(Checkbox).first).value, isTrue);
+        expect(find.text('Service access saved'), findsNothing, reason: 'no false success');
+      });
+
+      testWidgets('W-22 load failure: error, no fabricated matrix', (t) async {
+        await show(t, loadStatus: 404);
+        expect(find.text('Could not load service access'), findsOneWidget);
+        expect(find.text('Global policy'), findsNothing);
+        expect(find.text('Allowed'), findsNothing);
+      });
+    });
   });
 }

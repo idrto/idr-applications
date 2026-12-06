@@ -79,6 +79,14 @@ class AuthManager {
     } on BillingAuthException {
       // Local sign-out still proceeds when the server is unreachable.
     }
+    await forgetSession();
+  }
+
+  /// Drop this device's session without calling `/sign-out`: billing's
+  /// sign-out ends every session of the account (other profiles, `idr`).
+  // ponytail: the dropped session row stays on the server until its TTL;
+  // revoke it with `/revoke-session` once the billing SDK exposes that.
+  Future<void> forgetSession() async {
     await _client.clearLocalAuthSession();
     await _store.clearSession();
   }

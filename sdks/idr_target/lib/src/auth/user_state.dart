@@ -1,3 +1,5 @@
+import '../plan/business_plan.dart';
+
 /// Persisted first-run / account UI state (survives app restarts).
 ///
 /// Stored via [TargetUserStatePersistence] on SessionStore — onboarding and
@@ -12,6 +14,7 @@ class TargetUserState {
     this.enterpriseEntityConfirmed = false,
     this.entityRole,
     this.adminAlsoTarget = false,
+    this.orgSlug,
   });
 
   final bool onboardingDone;
@@ -33,6 +36,18 @@ class TargetUserState {
   /// Admin device also registered as Target (survives restart).
   final bool adminAlsoTarget;
 
+  /// Bound billing org (null = personal). Enterprise machines live under it.
+  final String? orgSlug;
+
+  /// Enterprise machines live under the org slug (`<host>--<slug>.idr.to`);
+  /// null for other plans or before an org is bound (they use the email).
+  String? get enterpriseEntity {
+    final slug = orgSlug?.trim().toLowerCase();
+    final enterprise =
+        IdrBusinessPlan.fromPlanCode(planCode) == IdrBusinessPlan.enterprise;
+    return enterprise && slug != null && slug.isNotEmpty ? slug : null;
+  }
+
   bool get hasRestorableAccount =>
       onboardingDone && accountPath != null && hasActivePlan && planCode != null;
 
@@ -45,6 +60,8 @@ class TargetUserState {
     bool? enterpriseEntityConfirmed,
     String? entityRole,
     bool? adminAlsoTarget,
+    String? orgSlug,
+    bool clearOrgSlug = false,
     bool clearAccountPath = false,
     bool clearPlan = false,
     bool clearCaRole = false,
@@ -61,6 +78,7 @@ class TargetUserState {
           enterpriseEntityConfirmed ?? this.enterpriseEntityConfirmed,
       entityRole: clearEntityRole ? null : (entityRole ?? this.entityRole),
       adminAlsoTarget: adminAlsoTarget ?? this.adminAlsoTarget,
+      orgSlug: clearOrgSlug ? null : (orgSlug ?? this.orgSlug),
     );
   }
 
@@ -73,6 +91,7 @@ class TargetUserState {
         'enterpriseEntityConfirmed': enterpriseEntityConfirmed,
         'entityRole': entityRole,
         'adminAlsoTarget': adminAlsoTarget,
+        'orgSlug': orgSlug,
       };
 
   factory TargetUserState.fromJson(Map<String, dynamic>? j) {
@@ -86,6 +105,7 @@ class TargetUserState {
       enterpriseEntityConfirmed: j['enterpriseEntityConfirmed'] == true,
       entityRole: j['entityRole'] as String?,
       adminAlsoTarget: j['adminAlsoTarget'] == true,
+      orgSlug: j['orgSlug'] as String?,
     );
   }
 }

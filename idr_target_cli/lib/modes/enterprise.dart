@@ -152,7 +152,7 @@ Future<List<Map<String, Object?>>> zoneRecords(IdrTarget target) async {
         'path': z.pathKey,
         'name': z.displayName,
         'parent': z.pathKey.contains('.')
-            ? z.pathKey.substring(0, z.pathKey.lastIndexOf('.'))
+            ? z.pathKey.substring(z.pathKey.indexOf('.') + 1)
             : null,
         'certificate': z.authoritySki,
         'issuedAt': z.issuedAt?.toIso8601String().substring(0, 10),
@@ -294,8 +294,7 @@ class _Setup extends Command<int> {
       ..addOption(
         'entity',
         help:
-            'For --host: join the owner entity (the owner sign-in email). '
-            'Needed when you are not the org owner.',
+            'For --host: the entity to join. Default: the org slug.',
       )
       ..addFlag(
         'open',
@@ -563,7 +562,7 @@ Future<bool> _firstRole(IdrTarget target, CliOrg org) async {
 /// A Target whose org has no admin machine can never be approved: make it
 /// the admin instead of starting over.
 Future<void> _promoteToAdmin(IdrTarget target, CliOrg org) async {
-  final me = target.session!.email.trim().toLowerCase();
+  final me = target.entityId!;
   final entity = target.registration?.entityId.trim().toLowerCase() ?? me;
   if (entity != me) {
     throw CliError(
@@ -587,16 +586,15 @@ Future<void> _promoteToAdmin(IdrTarget target, CliOrg org) async {
   ui.info('This machine is now the admin machine for ${org.name}.');
 }
 
-/// `idr enterprise register <host> [--zone fin.apac]`
+/// `idr enterprise register <host> [--zone apac.fin]`
 class _Register extends Command<int> {
   _Register() {
     argParser
-      ..addOption('zone', help: 'Zone in the org graph, e.g. fin.apac.')
+      ..addOption('zone', help: 'Zone in the org graph, e.g. apac.fin (apac under fin).')
       ..addOption(
         'entity',
         help:
-            'Join the owner entity (the owner sign-in email) instead of '
-            'your own. Needed when you are not the org owner.',
+            'The entity to join. Default: the org slug.',
       );
   }
 
@@ -806,7 +804,7 @@ class _ZoneAdd extends Command<int> {
   @override
   String get description =>
       'Add a zone and issue its certificate under the root: add <path> '
-      '(e.g. fin or fin.apac).';
+      '(e.g. fin or apac.fin).';
 
   @override
   Future<int> run() => withTarget((target) async {
@@ -827,7 +825,7 @@ class _ZoneAdd extends Command<int> {
     }
     final path = _zonePath(
       ui.ask(
-        'Zone path (e.g. fin, or fin.apac for a sub-zone of fin)',
+        'Zone path (e.g. fin, or apac.fin for a sub-zone of fin)',
         value: rest.firstOrNull,
         flag: '<path>',
         validate: (v) =>
@@ -842,11 +840,11 @@ class _ZoneAdd extends Command<int> {
     final key = path.join('.');
     if (path.length > 1 &&
         !target.enterpriseZones.any(
-          (z) => z.pathKey == path.sublist(0, path.length - 1).join('.'),
+          (z) => z.pathKey == path.sublist(1).join('.'),
         )) {
       throw CliError(
         CliExit.usage,
-        'Add the parent zone ${path.sublist(0, path.length - 1).join('.')} first.',
+        'Add the parent zone ${path.sublist(1).join('.')} first.',
       );
     }
     final existing = target.enterpriseZones
@@ -903,28 +901,28 @@ Future<int> _requestSubzone(
     for (final e in roles.entries)
       if (e.value == 'admin') e.key,
   ]..sort();
-  // <parent.label>, or <parent> (label asked), or nothing (both asked).
+  // <label.parent> (leaf-first), or <parent> (label asked), or nothing.
   final full = given != null && given.contains('.');
   final parent = full
-      ? given.substring(0, given.lastIndexOf('.'))
+      ? given.substring(given.indexOf('.') + 1)
       : given ??
             (mine.length == 1
                 ? mine.single
                 : ui.choose(
                     'Create a sub-zone under which of your zones?',
                     mine,
-                    flag: '<parent.label>',
+                    flag: '<label.parent>',
                   ));
   final label = full
-      ? given.substring(given.lastIndexOf('.') + 1)
+      ? given.substring(0, given.indexOf('.'))
       : ui.ask(
           'Sub-zone label under $parent (e.g. apac)',
-          flag: '<parent.label>',
+          flag: '<label.parent>',
           validate: (v) => EnterpriseFqhn.isValidZoneLabel(v)
               ? null
               : 'Use lowercase letters, digits and -.',
         );
-  final path = _zonePath('$parent.$label').join('.');
+  final path = _zonePath('$label.$parent').join('.');
   if (roles[parent] != 'admin') {
     throw CliError(
       CliExit.usage,

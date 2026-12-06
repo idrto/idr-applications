@@ -29,13 +29,29 @@ class ServicesManager {
     }
     final raw = j['entries'];
     if (raw is! List) return;
+    final maps = raw.whereType<Map>().map((e) => e.cast<String, dynamic>());
     _services
       ..clear()
-      ..addAll(
-        raw
-            .whereType<Map>()
-            .map((e) => IdrServiceEntry.fromJson(e.cast<String, dynamic>())),
-      );
+      ..addAll(maps.map(IdrServiceEntry.fromJson));
+    // Entries saved before service IDs get theirs now, once, and keep it.
+    if (maps.any((m) => (m['id'] as String?)?.isNotEmpty != true)) {
+      await persist();
+    }
+  }
+
+  /// Rename [from] to [to]. The service keeps its ID, so its grants and
+  /// policies stay with it. Returns null on success, else the message.
+  Future<String?> rename(String from, String to) async {
+    final s = _services.where((e) => e.name == from).firstOrNull;
+    if (s == null) return 'Unknown service';
+    final n = to.trim();
+    if (n == from) return null;
+    final err = validateName(n);
+    if (err != null) return err;
+    s.name = n;
+    await persist();
+    _onChange?.call();
+    return null;
   }
 
   Future<void> persist() async {

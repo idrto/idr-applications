@@ -6,6 +6,7 @@
 library idr_target;
 
 export 'package:idr_dp_ffi/idr_dp_ffi.dart' show dnsFqhn;
+export 'package:idr_session/idr_session.dart' show TargetFqhn;
 
 export 'package:two_key_dart_sdk/two_key_headless.dart'
     show

@@ -1,8 +1,10 @@
+import '../profiles/profile_registry.dart' show newProfileId;
 import 'scan_hit.dart';
 
 /// One Target [[services]] gateway entry.
 class IdrServiceEntry {
   IdrServiceEntry({
+    String? id,
     required this.name,
     this.type = 'http',
     this.baseUrl,
@@ -19,7 +21,11 @@ class IdrServiceEntry {
     this.webRoot = false,
     this.webHost,
     this.webAccess = 'private',
-  });
+  }) : id = (id == null || id.isEmpty) ? newProfileId() : id.toLowerCase();
+
+  /// Permanent service ID (UUID). Grants and policies name this, never
+  /// [name]: renaming keeps it, delete-and-recreate gets a new one.
+  final String id;
 
   String name;
   String type;
@@ -72,6 +78,7 @@ class IdrServiceEntry {
   }
 
   Map<String, dynamic> toJson() => {
+        'id': id,
         'name': name,
         'type': type,
         if (baseUrl != null) 'baseUrl': baseUrl,
@@ -92,6 +99,7 @@ class IdrServiceEntry {
       };
 
   factory IdrServiceEntry.fromJson(Map<String, dynamic> j) => IdrServiceEntry(
+        id: j['id'] as String?,
         name: j['name'] as String? ?? '',
         type: j['type'] as String? ?? 'http',
         baseUrl: j['baseUrl'] as String?,

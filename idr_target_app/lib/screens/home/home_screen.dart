@@ -33,6 +33,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _pending = 0;
   bool _approver = false;
   Timer? _timer;
+  Timer? _keyTimer;
 
   TargetController get c => widget.controller;
 
@@ -41,18 +42,32 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _tick();
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _tick());
+    // While a zone key waits for the root admin: check every 10 s.
+    _keyTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
+      if (c.zoneKeysPending?.isNotEmpty != true || c.busy) return;
+      await c.refreshZoneKeys();
+      if (c.zoneKeysPending?.isEmpty == true) await _tick();
+    });
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _keyTimer?.cancel();
     super.dispose();
   }
 
   /// Keeps the approvals badge fresh and polls a Target waiting for its admin.
   Future<void> _tick() async {
     await c.pollEnrollment();
-    if (c.registration == null && !c.isAdminMachine) return;
+    if (c.isZoneAdmin) {
+      try {
+        await c.checkZoneAdmin();
+      } catch (_) {
+        // Offline: the next tick tries again.
+      }
+    }
+    if (c.registration == null && !c.isAdminMachine && !c.isZoneAdmin) return;
     try {
       final approver = await c.isApprover();
       final pending = approver ? (await c.pendingRequests()).length : 0;
@@ -94,10 +109,67 @@ class _HomeScreenState extends State<HomeScreen> {
           Icons.account_tree_outlined,
         ),
     ];
+    final enterprise = plan == IdrBusinessPlan.enterprise;
+    // Enterprise: billing for org owners/admins only; CA backup only where a
+    // signing key (root or this admin's own zone key) lives on this device.
+    final orgBilling = c.org != null && canBill(c.org!.role);
+    final orgAdmin = c.isAdminMachine || c.isZoneAdmin || _approver || orgBilling;
+    final account = [
+      if (!enterprise || orgBilling)
+        const IdrDashItem('billing', 'Billing', Icons.credit_card_outlined),
+      // Service Provider machines hold no CA (ADR-0021).
+      if (enterprise
+          ? c.holdsCa
+          : (c.holdsCa || plan != IdrBusinessPlan.serviceProvider))
+        IdrDashItem(
+          'ca-backup',
+          'CA backup',
+          Icons.key_outlined,
+          badge: c.caBackupDue ? 1 : 0,
+        ),
+      const IdrDashItem(
+        'diagnostics',
+        'Diagnostics',
+        Icons.monitor_heart_outlined,
+      ),
+    ];
+    final nav = enterprise && !orgAdmin
+        // Members: this device only.
+        ? [
+            const IdrDashGroup('This device', [
+              IdrDashItem('overview', 'Overview', Icons.dashboard_outlined),
+              IdrDashItem('device', 'Device setup', Icons.desktop_windows_outlined),
+              IdrDashItem('services', 'Services', Icons.dns_outlined),
+              IdrDashItem('transfers', 'Transfers', Icons.swap_vert_outlined),
+            ]),
+            IdrDashGroup('Account', account),
+          ]
+        : enterprise
+        ? [
+            IdrDashGroup('Organization', [
+              const IdrDashItem('overview', 'Overview', Icons.dashboard_outlined),
+              const IdrDashItem('organization', 'Organization', Icons.account_tree_outlined),
+              if (_approver)
+                IdrDashItem('approvals', 'Approvals', Icons.verified_user_outlined, badge: _pending),
+            ]),
+            const IdrDashGroup('This device', [
+              IdrDashItem('device', 'Device setup', Icons.desktop_windows_outlined),
+              IdrDashItem('services', 'Services', Icons.dns_outlined),
+              IdrDashItem('transfers', 'Transfers', Icons.swap_vert_outlined),
+            ]),
+            IdrDashGroup('Account', account),
+          ]
+        : [IdrDashGroup('Target', items), IdrDashGroup('Account', account)];
     final body = switch (_section) {
+      'device' => OverviewSection(
+        controller: c,
+        onGoto: (id) => setState(() => _section = id),
+        pendingApprovals: _approver ? _pending : null,
+        deviceSetup: true,
+      ),
       'services' => ServicesSection(
         controller: c,
-        onRegister: () => setState(() => _section = 'overview'),
+        onRegister: () => setState(() => _section = enterprise ? 'device' : 'overview'),
       ),
       'transfers' => TransfersSection(transfers: c.target.transfers),
       'approvals' => ApprovalsSection(controller: c, onChanged: _tick),
@@ -130,32 +202,24 @@ class _HomeScreenState extends State<HomeScreen> {
           org: c.org?.name,
           onSignOut: c.busy ? null : () => _confirmSignOut(context),
         ),
-        navTitle: reg?.hostLabel ?? 'This device',
+        navTitle: enterprise ? 'IDR Enterprise' : reg?.hostLabel ?? 'This device',
         navIcon: Icons.desktop_windows_outlined,
-        navSubtitle: c.isAdminMachine ? 'Admin device' : 'Target device',
+        navLogo: enterprise
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(IdrRadius.lg),
+                child: Image.asset('assets/icon/app_icon.png', width: 32, height: 32),
+              )
+            : null,
+        navSubtitle: enterprise
+            ? _enterpriseRole(c)
+            : c.isAdminMachine
+            ? 'Admin device'
+            : 'Target device',
         // Unregistered admin: the CA is what this device does, and it's up.
         navDot: reg == null && c.isAdminMachine
             ? IdrColors.online
             : IdrStatusStyle.of(_statusOf(c)).color,
-        nav: [
-          IdrDashGroup('Target', items),
-          IdrDashGroup('Account', [
-            const IdrDashItem('billing', 'Billing', Icons.credit_card_outlined),
-            // Service Provider machines hold no CA (ADR-0021).
-            if (c.holdsCa || plan != IdrBusinessPlan.serviceProvider)
-              IdrDashItem(
-                'ca-backup',
-                'CA backup',
-                Icons.key_outlined,
-                badge: c.caBackupDue ? 1 : 0,
-              ),
-            const IdrDashItem(
-              'diagnostics',
-              'Diagnostics',
-              Icons.monitor_heart_outlined,
-            ),
-          ]),
-        ],
+        nav: nav,
         section: _section,
         onSection: (id) => setState(() => _section = id),
         userInitial: s == null || s.email.isEmpty
@@ -218,6 +282,19 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+/// Sidebar subtitle under "IDR Enterprise".
+String _enterpriseRole(TargetController c) {
+  if (c.isAdminMachine) {
+    return c.user.enterpriseCaRole == 'intermediate' ? 'Intermediate administrator' : 'Root administrator';
+  }
+  if (c.isZoneAdmin) return 'Zone administrator';
+  return switch (c.org?.role) {
+    'owner' => 'Owner',
+    'admin' => 'Administrator',
+    _ => 'Member',
+  };
+}
+
 IdrStatus _statusOf(TargetController c) {
   if (c.awaitingApproval) return IdrStatus.warning;
   if (c.agentElsewhere) return IdrStatus.online;
@@ -238,6 +315,12 @@ IdrStatus _statusOf(TargetController c) {
 /// The device card's state: Running, Connecting, Stopped, Disconnected,
 /// Registration required, plus approval and attention states.
 ({String label, String body, Color color, IconData? icon}) _deviceState(TargetController c) {
+  if (c.registration == null && c.isAdminMachine && c.plan == IdrBusinessPlan.enterprise) {
+    return (label: 'Admin device ready', body: 'This device manages your organization. Using it as a Target is optional.', color: IdrColors.green600, icon: Icons.check_circle_outline);
+  }
+  if (c.registration == null && c.isZoneAdmin) {
+    return (label: 'Zone admin device', body: 'This device manages your zones. Using it as a Target is optional.', color: IdrColors.green600, icon: Icons.check_circle_outline);
+  }
   if (c.registration == null) {
     return (label: 'Registration required', body: 'This device is not registered as a Target.', color: IdrColors.zinc500, icon: Icons.desktop_windows_outlined);
   }
@@ -277,6 +360,7 @@ class OverviewSection extends StatelessWidget {
     required this.controller,
     required this.onGoto,
     this.pendingApprovals,
+    this.deviceSetup = false,
   });
 
   final TargetController controller;
@@ -285,16 +369,27 @@ class OverviewSection extends StatelessWidget {
   /// Pending enrollment requests; null when this user can't approve.
   final int? pendingApprovals;
 
+  /// Enterprise "Device setup" page. Enterprise's Overview is the org
+  /// dashboard ([_enterpriseHome]); other plans keep the device here.
+  final bool deviceSetup;
+
   @override
   Widget build(BuildContext context) {
     final c = controller;
     final reg = c.registration;
     final a = c.state.attention;
     final agentMissing = resolveAgentBinary() == null;
+    final enterprise = c.plan == IdrBusinessPlan.enterprise;
+    final home = enterprise && !deviceSetup;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const IdrPageHeader(title: 'Overview', subtitle: 'Manage this device and its connectivity.'),
+        home
+            ? const IdrPageHeader(title: 'Overview', subtitle: 'Manage your organization, devices and connectivity.')
+            : IdrPageHeader(
+                title: deviceSetup ? 'Device setup' : 'Overview',
+                subtitle: 'Manage this device and its connectivity.',
+              ),
         if (agentMissing) ...[
           IdrAlert(
             tone: IdrTone.error,
@@ -338,17 +433,20 @@ class OverviewSection extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
+        if (home) ..._enterpriseHome(context) else ...[
         _deviceCard(context),
         const SizedBox(height: 14),
         if (reg == null) ...[
           if (c.isAdminMachine) ...[
-            const _CaStatusCard(),
+            const IdrCard(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12), child: _CaRow()),
             const SizedBox(height: 12),
           ],
-          IdrCard(
-            padding: const EdgeInsets.all(20),
-            child: RegisterForm(controller: c),
-          ),
+          // Enterprise registers from a dialog (the device card's button).
+          if (!enterprise)
+            IdrCard(
+              padding: const EdgeInsets.all(20),
+              child: RegisterForm(controller: c),
+            ),
         ] else ...[
           _summaryCards(),
           if (c.state.services.isEmpty) ...[
@@ -358,15 +456,121 @@ class OverviewSection extends StatelessWidget {
           const SizedBox(height: 14),
           _TechnicalDetails(controller: c),
         ],
+        ],
       ],
     );
   }
+
+  /// Enterprise Overview: zones, then this device and its CA.
+  List<Widget> _enterpriseHome(BuildContext context) {
+    final c = controller;
+    final reg = c.registration;
+    final st = _deviceState(c);
+    // Root admin: serving as a Target is optional, so the device is "ready".
+    final adminReady = reg == null && (c.isAdminMachine || c.isZoneAdmin);
+    // Members manage this device only: no admin sections for them.
+    final admin = c.isAdminMachine ||
+        c.holdsCa ||
+        (c.org != null && canBill(c.org!.role));
+    return [
+      if (c.isZoneAdmin) ...[
+        _MyZonesCard(controller: c, onApprovals: () => onGoto('approvals')),
+        const SizedBox(height: 14),
+      ] else if (admin) ...[
+        _ZonesCard(controller: c, onManage: () => onGoto('organization')),
+        const SizedBox(height: 14),
+      ],
+      IdrCard(
+        padding: EdgeInsets.zero,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  _iconTile(Icons.desktop_windows_outlined),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          reg?.hostLabel ??
+                              (adminReady
+                                  ? (c.isZoneAdmin ? 'Zone admin device' : 'Admin device ready')
+                                  : 'This device'),
+                          style: IdrText.display(size: 15),
+                        ),
+                        const SizedBox(height: 2),
+                        reg == null
+                            ? Text(
+                                adminReady
+                                    ? 'Manages your ${c.isZoneAdmin ? 'zones' : 'organization'}. Serving services from it is optional.'
+                                    : 'Not registered as a Target',
+                                style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                              )
+                            : SelectableText(dnsFqhn(reg.verifiedFqhn), style: IdrText.body(size: 12, color: IdrColors.zinc500)),
+                      ],
+                    ),
+                  ),
+                  if (reg == null)
+                    IdrButton(
+                      label: adminReady ? 'Use this device as a Target' : 'Register device',
+                      onPressed: c.busy ? null : () => showRegisterDeviceDialog(context, c),
+                    )
+                  else
+                    InkWell(
+                      onTap: () => onGoto('device'),
+                      borderRadius: BorderRadius.circular(IdrRadius.sm),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Tooltip(message: st.body, child: _statusLabel(st)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // Zone admins with their own signing key here also approve.
+            if (c.isAdminMachine || c.holdsCa) ...[
+              const Divider(height: 1, color: IdrColors.zinc200),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: _CaRow(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ];
+  }
+
+  static Widget _statusLabel(({String label, String body, Color color, IconData? icon}) st) => Row(
+    key: const Key('device_status'),
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (st.label == 'Connecting')
+        const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6))
+      else if (st.icon != null)
+        Icon(st.icon, size: 14, color: st.color)
+      else
+        Container(width: 7, height: 7, decoration: BoxDecoration(color: st.color, shape: BoxShape.circle)),
+      const SizedBox(width: 6),
+      Text(
+        st.label,
+        style: IdrText.body(
+          size: 13,
+          weight: FontWeight.w600,
+          color: st.label == 'Stopped' && st.color == IdrColors.zinc400 ? IdrColors.zinc500 : st.color,
+        ),
+      ),
+    ],
+  );
 
   Widget _deviceCard(BuildContext context) {
     final c = controller;
     final reg = c.registration;
     final st = _deviceState(c);
-    final connecting = st.label == 'Connecting';
     final roles = [if (c.isAdminMachine) 'Admin', if (reg != null) 'Target'];
     return IdrCard(
       padding: const EdgeInsets.all(18),
@@ -393,27 +597,7 @@ class OverviewSection extends StatelessWidget {
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Row(
-                  key: const Key('device_status'),
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (connecting)
-                      const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6))
-                    else if (st.icon != null)
-                      Icon(st.icon, size: 14, color: st.color)
-                    else
-                      Container(width: 7, height: 7, decoration: BoxDecoration(color: st.color, shape: BoxShape.circle)),
-                    const SizedBox(width: 6),
-                    Text(
-                      st.label,
-                      style: IdrText.body(
-                        size: 13,
-                        weight: FontWeight.w600,
-                        color: st.label == 'Stopped' && st.color == IdrColors.zinc400 ? IdrColors.zinc500 : st.color,
-                      ),
-                    ),
-                  ],
-                ),
+                child: _statusLabel(st),
               ),
             ],
           ),
@@ -472,7 +656,17 @@ class OverviewSection extends StatelessWidget {
             ),
           ] else ...[
             const SizedBox(height: 10),
-            Text(st.body, style: IdrText.body(size: 12, color: IdrColors.zinc500)),
+            Row(
+              children: [
+                Expanded(child: Text(st.body, style: IdrText.body(size: 12, color: IdrColors.zinc500))),
+                if (c.plan == IdrBusinessPlan.enterprise)
+                  IdrButton(
+                    label: c.isAdminMachine ? 'Use this device as a Target' : 'Register device',
+                    variant: IdrButtonVariant.primary,
+                    onPressed: c.busy ? null : () => showRegisterDeviceDialog(context, c),
+                  ),
+              ],
+            ),
           ],
         ],
       ),
@@ -1388,15 +1582,199 @@ class _CaBackupBanner extends StatelessWidget {
 
 const _amberText = Color(0xFF92400E); // amber-800
 
-/// "Certificate authority · Ready" for the admin device.
-class _CaStatusCard extends StatelessWidget {
-  const _CaStatusCard();
+/// Enterprise Overview zones: empty state or a compact list, and Create zone
+/// for the root admin machine.
+/// Zone admin: the zones they manage and whether this device can sign for
+/// each yet (the root admin approves the zone key once).
+class _MyZonesCard extends StatelessWidget {
+  const _MyZonesCard({required this.controller, required this.onApprovals});
+
+  final TargetController controller;
+  final VoidCallback onApprovals;
 
   @override
   Widget build(BuildContext context) {
+    final c = controller;
+    final pending = c.zoneKeysPending;
+    final zones = [for (final z in c.myZoneRoles) if (z.role == 'admin') z];
+    final waiting = pending == null || pending.isNotEmpty;
     return IdrCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Row(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Row(
+              children: [
+                Expanded(child: Text('Your zones', style: IdrText.display(size: 15))),
+                if (waiting)
+                  IdrButton(
+                    label: 'Check now',
+                    size: IdrButtonSize.sm,
+                    onPressed: c.busy ? null : c.refreshZoneKeys,
+                  )
+                else
+                  IdrButton(label: 'Approvals', size: IdrButtonSize.sm, onPressed: onApprovals),
+              ],
+            ),
+          ),
+          if (pending != null && pending.isNotEmpty) ...[
+            Container(
+              key: const Key('zone_key_waiting'),
+              margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: IdrColors.amber50,
+                borderRadius: BorderRadius.circular(IdrRadius.lg),
+                border: Border.all(color: IdrColors.amber200),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 1.6)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Waiting for the root admin to approve your zone key. Ask them to '
+                      'approve the "zone key" request under Approvals on the admin device. '
+                      'This page updates by itself; then you can approve devices in your zone.',
+                      style: IdrText.body(size: 12, color: _amberText, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          for (final z in zones) ...[
+            const Divider(height: 1, color: IdrColors.zinc200),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.account_tree_outlined, size: 16, color: IdrColors.zinc500),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(z.zone, style: IdrText.body(weight: FontWeight.w600))),
+                  Text(
+                    pending == null
+                        ? 'Checking…'
+                        : pending.contains(z.zone)
+                        ? 'Waiting for root admin'
+                        : z.signs
+                        ? 'Ready to approve'
+                        : 'Signed by parent zone',
+                    style: IdrText.body(
+                      size: 12,
+                      color: pending?.contains(z.zone) == false ? IdrColors.green600 : IdrColors.amber600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ZonesCard extends StatelessWidget {
+  const _ZonesCard({required this.controller, required this.onManage});
+
+  final TargetController controller;
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final zones = c.target.enterpriseZones;
+    return IdrCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Zones', style: IdrText.display(size: 15))),
+              if (zones.isNotEmpty) ...[
+                _Link('Manage', onManage),
+                const SizedBox(width: 12),
+              ],
+              if (c.canIssueZones)
+                IdrButton(
+                  label: 'Create zone',
+                  icon: Icons.add,
+                  variant: IdrButtonVariant.primary,
+                  size: IdrButtonSize.sm,
+                  onPressed: c.busy ? null : () => showAddZoneDialog(context, c),
+                ),
+            ],
+          ),
+          if (zones.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Column(
+                children: [
+                  _iconTile(Icons.account_tree_outlined, size: 44, fg: IdrColors.accent, bg: IdrColors.blue50),
+                  const SizedBox(height: 12),
+                  Text('No zones yet', style: IdrText.body(weight: FontWeight.w600, color: IdrColors.zinc900)),
+                  const SizedBox(height: 4),
+                  Text(
+                    c.canIssueZones
+                        ? 'Create your first zone to organize devices and manage access.'
+                        : 'Zones are created on the root admin device.',
+                    textAlign: TextAlign.center,
+                    style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                  ),
+                ],
+              ),
+            )
+          else ...[
+            const SizedBox(height: 8),
+            for (final (i, z) in zones.indexed) ...[
+              if (i > 0) const Divider(height: 1, color: IdrColors.zinc100),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(Icons.account_tree_outlined, size: 16, color: IdrColors.zinc500),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          text: z.displayName.isEmpty ? z.pathKey : z.displayName,
+                          style: IdrText.body(weight: FontWeight.w500, color: IdrColors.zinc900),
+                          children: [
+                            if (z.displayName.isNotEmpty && z.displayName != z.pathKey)
+                              TextSpan(text: '  ${z.pathKey}', style: IdrText.mono(size: 12, color: IdrColors.zinc500)),
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IdrStatusBadge(
+                      status: z.hasCertificate ? IdrStatus.verified : IdrStatus.inactive,
+                      label: z.hasCertificate ? 'Certificate' : 'No certificate',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// "Certificate authority · Ready" for the admin device.
+class _CaRow extends StatelessWidget {
+  const _CaRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
         children: [
           Container(
             width: 40,
@@ -1425,6 +1803,8 @@ class _CaStatusCard extends StatelessWidget {
               ],
             ),
           ),
+          const Icon(Icons.check_circle_outline, size: 14, color: IdrColors.green700),
+          const SizedBox(width: 4),
           Text(
             'Ready',
             style: IdrText.body(
@@ -1434,7 +1814,6 @@ class _CaStatusCard extends StatelessWidget {
             ),
           ),
         ],
-      ),
     );
   }
 }

@@ -84,17 +84,27 @@ class RegistrationManager {
     required String label,
     String? payingPartyId,
     String? joinEntityId,
+    String? orgEntityId,
     String? zone,
   }) async {
     // Joining an existing entity (Enterprise Target, not the owner): the
     // entity root belongs to the owner, so never kickstart it from here.
     final join = joinEntityId?.trim().toLowerCase();
+    // Enterprise: the org slug. Its root is made once, by the owner's admin
+    // machine; every other machine of the org joins it.
+    final org = orgEntityId?.trim().toLowerCase();
     final entityId = join != null && join.isNotEmpty
         ? join
-        : await _client.ensureEmailEntity(session);
+        : org != null && org.isNotEmpty
+            ? org
+            : await _client.ensureEmailEntity(session);
     final crypto = _requireCrypto();
     if (join == null || join.isEmpty) {
-      await _ensureAdminCa(session: session, entityId: entityId);
+      if (org == null ||
+          org.isEmpty ||
+          !await _enroll.entityExists(session: session, entityId: entityId)) {
+        await _ensureAdminCa(session: session, entityId: entityId);
+      }
     } else if (!await _enroll.entityExists(session: session, entityId: entityId)) {
       throw IdrTargetException(
         code: IdrTargetErrorCode.hostRejected,

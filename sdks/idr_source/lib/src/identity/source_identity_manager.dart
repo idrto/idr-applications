@@ -1,4 +1,4 @@
-import 'package:idr_session/idr_session.dart' show httpFailure;
+import 'package:idr_session/idr_session.dart' show TargetFqhn, httpFailure;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -119,6 +119,8 @@ class SourceIdentityManager {
         'credential': <String, dynamic>{},
         'fqhn': host,
         'pull_token': created.pullToken,
+        // Lets a later run finish this enroll without being told the Target.
+        'target': targetFqhn,
       };
       await _save(stored);
     }
@@ -147,6 +149,52 @@ class SourceIdentityManager {
       );
     }
 
+    await _saveApproved(stored, approved);
+    return host;
+  }
+
+  /// An enroll left pending by an earlier run (the CLI quit, or this machine
+  /// was offline when the admin approved): `(host, target)`, else null.
+  Future<({String host, String target})?> pendingEnrollment() async {
+    final s = await _load();
+    final host = s?['fqhn'], target = s?['target'];
+    if (s == null || s['pull_token'] == null || host is! String) return null;
+    if ((s['credential'] as Map?)?.isNotEmpty == true) return null;
+    return (host: host, target: target is String ? target : '');
+  }
+
+  /// Ask billing once about the pending enroll: the host once approved (now
+  /// saved), null while still pending or unreachable. Throws
+  /// `ENROLLMENT_REJECTED` (and forgets the request) when the admin refused.
+  Future<String?> checkPendingEnrollment() async {
+    final s = await _load();
+    final token = s?['pull_token'];
+    if (s == null || token is! String) return null;
+    final EnrollPullResult pulled;
+    try {
+      pulled = await _enroll.enrollPull(pullToken: token);
+    } catch (_) {
+      return null; // Offline: still pending as far as we know.
+    }
+    switch (pulled) {
+      case EnrollPullApproved approved:
+        await _saveApproved(s, approved);
+        return s['fqhn'] as String?;
+      case EnrollPullRejected():
+        await _storage.removeItem(_key);
+        throw const IdrSourceException(
+          code: 'ENROLLMENT_REJECTED',
+          message: 'The Target Admin rejected this Source device.',
+        );
+      case EnrollPullPending():
+        return null;
+    }
+  }
+
+  Future<void> _saveApproved(
+    Map<String, dynamic> stored,
+    EnrollPullApproved approved,
+  ) async {
     // Cert material rides beside the credential; dp_rust's
     // CapabilityCredential only wants the signed claims.
     final cred = Map<String, dynamic>.from(approved.credential?.toJson() ?? {})
@@ -166,7 +214,6 @@ class SourceIdentityManager {
     if (approved.certPem != null) stored['cert_pem'] = approved.certPem;
     if (approved.chainPem != null) stored['chain_pem'] = approved.chainPem;
     await _save(stored);
-    return host;
   }
 
   Future<void> clear() => _storage.removeItem(_key);
@@ -181,35 +228,24 @@ class SourceIdentityManager {
   Future<void> _save(Map<String, dynamic> j) =>
       _storage.setItem(_key, jsonEncode(j));
 
-  /// `label--entity[.zone...]` → `entity`. Throws on a bare DNS name.
+  /// Raw entity (slug or email) of any spelling of a Target name:
+  /// `laptop--me-40x-2ecom.idr.to` → `me@x.com`. Throws on a bare DNS name.
   static String entityIdFromFqhn(String fqhn) {
-    final s = fqhn.trim().toLowerCase();
-    final sep = s.indexOf('--');
-    if (sep < 0) {
+    final parts = TargetFqhn.parts(fqhn);
+    if (parts == null) {
       throw IdrSourceException(
         code: 'ENROLL_FAILED',
         message: 'Cannot derive entity from "$fqhn" (expected label--entity).',
       );
     }
-    final rest = s.substring(sep + 2);
-    final dot = rest.indexOf('.');
-    // Personal entities are emails (`user@example.com` may contain dots) — only
-    // strip a known Presence zone suffix.
-    if (dot > 0 && rest.endsWith('.idr.to')) {
-      return rest.substring(0, rest.length - '.idr.to'.length);
-    }
-    return rest;
+    return parts.entity;
   }
 
   static String _serverError(String body) =>
       RegExp(r'"error"\s*:\s*"([^"]+)"').firstMatch(body)?.group(1) ?? body;
 
   /// `laptop.fin--a@b.idr.to` → `fin`; a Target at the org root → null.
-  static String? zoneFromFqhn(String fqhn) {
-    final left = fqhn.trim().toLowerCase().split('--').first;
-    final dot = left.indexOf('.');
-    return dot < 0 ? null : left.substring(dot + 1);
-  }
+  static String? zoneFromFqhn(String fqhn) => TargetFqhn.zone(fqhn);
 
   static String _hostLabel(String raw) {
     final t = raw.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]+'), '-');

@@ -336,3 +336,89 @@ class _Tab extends StatelessWidget {
     );
   }
 }
+
+/// A bordered option row (radio or checkbox) with a title and an optional
+/// one-line description; highlighted when selected. Keyboard: Tab focuses,
+/// Space/Enter selects.
+class IdrChoice extends StatelessWidget {
+  const IdrChoice({
+    super.key,
+    required this.title,
+    required this.selected,
+    required this.onTap,
+    this.description,
+    this.checkbox = false,
+    this.mono = false,
+  });
+
+  final String title;
+  final String? description;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  /// Checkbox (many may be selected) instead of a radio.
+  final bool checkbox;
+  final bool mono;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = checkbox
+        ? (selected ? Icons.check_box : Icons.check_box_outline_blank)
+        : (selected ? Icons.radio_button_checked : Icons.radio_button_unchecked);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: selected ? IdrColors.blue50 : Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(IdrRadius.sm),
+          side: BorderSide(
+            color: selected ? IdrColors.blue100 : IdrColors.zinc200,
+          ),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(IdrRadius.sm),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  icon,
+                  size: 18,
+                  color: selected ? IdrColors.accent : IdrColors.zinc400,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: mono
+                            ? IdrText.mono(size: 12.5, color: IdrColors.zinc800)
+                            : IdrText.body(
+                                size: 13,
+                                weight: FontWeight.w600,
+                                color: IdrColors.zinc800,
+                              ),
+                      ),
+                      if (description != null)
+                        Text(
+                          description!,
+                          style: IdrText.body(
+                            size: 12,
+                            color: IdrColors.zinc500,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

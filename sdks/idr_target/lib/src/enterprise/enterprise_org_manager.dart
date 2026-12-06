@@ -82,9 +82,8 @@ class EnterpriseOrgManager {
       EnterpriseZone(
         path: path,
         displayName: displayName,
-        parentPath: path.length > 1
-            ? path.sublist(0, path.length - 1)
-            : const [],
+        // Leaf-first like the FQHN: `game.fin` sits under `fin`.
+        parentPath: path.length > 1 ? path.sublist(1) : const [],
       ),
     );
     await _persist();
@@ -102,8 +101,7 @@ class EnterpriseOrgManager {
     final zone = EnterpriseZone(
       path: path,
       displayName: i < 0 ? displayName : _zones[i].displayName,
-      parentPath:
-          path.length > 1 ? path.sublist(0, path.length - 1) : const [],
+      parentPath: path.length > 1 ? path.sublist(1) : const [],
       authoritySki: ski,
       issuedAt: issuedAt,
     );

@@ -1,3 +1,4 @@
+import 'package:idr_session/idr_session.dart' show TargetFqhn;
 /// How an admin signs a CSR (leaf device vs intermediate CA).
 enum CertSignKind {
   leaf,
@@ -114,6 +115,7 @@ class EnrollmentRequest {
     this.status = EnrollmentRequestStatus.pending,
     this.kind = 'machine_target',
     this.target,
+    this.external = false,
   });
 
   final String id;
@@ -137,6 +139,9 @@ class EnrollmentRequest {
   /// Source: the Target it enrolls for.
   final String? target;
 
+  /// Source from outside the organization (an SSO user, not a member).
+  final bool external;
+
   bool get isZoneKey => kind == 'zone_authority';
 
   String? get zone => zonePath.isEmpty ? null : zonePath.join('.');
@@ -150,7 +155,9 @@ class EnrollmentRequest {
   /// Map a control-plane enroll-list row into a typed request.
   factory EnrollmentRequest.fromApi(Map<String, dynamic> row) {
     final host = (row['host'] as String?) ?? '';
-    final hostLabel = host.contains('--') ? host.split('--').first : host;
+    final hostLabel = (TargetFqhn.parts(host)?.host ?? host.split('--').first)
+        .split('.')
+        .first;
     final publicJwk = row['publicJwk'];
     return EnrollmentRequest(
       id: (row['enrollId'] as String?) ?? (row['id'] as String?) ?? '',
@@ -170,6 +177,194 @@ class EnrollmentRequest {
           publicJwk is Map ? Map<String, dynamic>.from(publicJwk) : null,
       kind: (row['kind'] as String?) ?? 'machine_target',
       target: row['target'] as String?,
+      external: row['external'] == true,
     );
   }
+}
+
+/// Which Targets an approved Source may reach (billing `access`).
+enum SourceTargetMode {
+  /// Only the Target it asked for (default).
+  requested,
+
+  /// Chosen Targets ([SourceTargetAccess.targets]).
+  selected,
+
+  /// Every Target of exactly its zone, now and later (not sub-zones).
+  zone,
+}
+
+class SourceTargetAccess {
+  const SourceTargetAccess(this.mode, [this.targets = const []]);
+
+  final SourceTargetMode mode;
+
+  /// Target FQHNs or device ids (selected mode).
+  final List<String> targets;
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode.name,
+        if (mode == SourceTargetMode.selected) 'targets': targets,
+      };
+
+  static SourceTargetAccess? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final mode = SourceTargetMode.values
+        .where((m) => m.name == json['mode'])
+        .firstOrNull;
+    if (mode == null) return null;
+    final t = json['targets'];
+    return SourceTargetAccess(
+      mode,
+      t is List ? t.map((e) => e.toString()).toList() : const [],
+    );
+  }
+}
+
+/// Inherit (global), Allow or Deny for one Source and one service.
+enum ServiceRule { inherit, allow, deny }
+
+/// One Source's settings on a Target's service policy.
+class SourceServiceSettings {
+  SourceServiceSettings({this.all = false, Map<String, ServiceRule>? rules})
+      : rules = rules ?? {};
+
+  /// All current and future services for this Source.
+  bool all;
+  final Map<String, ServiceRule> rules;
+
+  ServiceRule rule(String service) => rules[service] ?? ServiceRule.inherit;
+
+  Map<String, dynamic> toJson() => {
+        if (all) 'all': true,
+        'rules': {
+          for (final e in rules.entries)
+            if (e.value != ServiceRule.inherit) e.key: e.value.name,
+        },
+      };
+}
+
+/// A Target's service access: global defaults plus Source overrides.
+///
+/// Services are keyed by their permanent ID ([IdrServiceEntry.id]), never
+/// by name: a rename keeps the grants, delete-and-recreate starts with none.
+class TargetServicePolicy {
+  TargetServicePolicy({
+    this.all = false,
+    Set<String>? services,
+    Map<String, SourceServiceSettings>? sources,
+    this.version = 0,
+  })  : services = services ?? {},
+        sources = sources ?? {};
+
+  /// Every exposed service, now and later, for all authorized Sources.
+  bool all;
+
+  /// When not [all]: the services every authorized Source gets.
+  final Set<String> services;
+
+  /// Per Source SKI.
+  final Map<String, SourceServiceSettings> sources;
+  final int version;
+
+  SourceServiceSettings source(String ski) =>
+      sources.putIfAbsent(ski, SourceServiceSettings.new);
+
+  /// Policies saved before service IDs name services. Re-key the names this
+  /// Target has to their IDs ([idByName]); other names are dropped, so
+  /// nothing is ever widened. Returns whether anything changed.
+  bool migrateNames(Map<String, String> idByName) {
+    final ids = idByName.values.toSet();
+    String? key(String k) => ids.contains(k) ? k : idByName[k];
+    var changed = false;
+    for (final k in services.toList()) {
+      final id = key(k);
+      if (id == k) continue;
+      services.remove(k);
+      if (id != null) services.add(id);
+      changed = true;
+    }
+    for (final o in sources.values) {
+      for (final e in o.rules.entries.toList()) {
+        final id = key(e.key);
+        if (id == e.key) continue;
+        o.rules.remove(e.key);
+        if (id != null) o.rules[id] = e.value;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /// What [ski] may use among [exposed] (before zone ceilings).
+  bool allows(String ski, String service) {
+    final o = sources[ski];
+    final r = o?.rule(service) ?? ServiceRule.inherit;
+    if (r == ServiceRule.deny) return false;
+    if (r == ServiceRule.allow) return true;
+    return (o?.all ?? false) || all || services.contains(service);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'all': all,
+        'services': (services.toList()..sort()),
+        'sources': {for (final e in sources.entries) e.key: e.value.toJson()},
+      };
+
+  factory TargetServicePolicy.fromJson(Object? json) {
+    if (json is! Map) return TargetServicePolicy();
+    final sources = <String, SourceServiceSettings>{};
+    final raw = json['sources'];
+    if (raw is Map) {
+      for (final e in raw.entries) {
+        final v = e.value;
+        if (v is! Map) continue;
+        final rules = <String, ServiceRule>{};
+        final r = v['rules'];
+        if (r is Map) {
+          for (final x in r.entries) {
+            final rule = ServiceRule.values
+                .where((m) => m.name == x.value)
+                .firstOrNull;
+            if (rule != null) rules[x.key.toString()] = rule;
+          }
+        }
+        sources[e.key.toString()] =
+            SourceServiceSettings(all: v['all'] == true, rules: rules);
+      }
+    }
+    final svc = json['services'];
+    return TargetServicePolicy(
+      all: json['all'] == true,
+      services: svc is List ? svc.map((e) => e.toString()).toSet() : {},
+      sources: sources,
+      version: (json['version'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// A Source that may reach a Target (service policy view).
+class TargetServiceSource {
+  const TargetServiceSource({
+    required this.ski,
+    required this.host,
+    this.zone,
+    this.requestedBy,
+    this.external = false,
+  });
+
+  final String ski;
+  final String host;
+  final String? zone;
+  final String? requestedBy;
+  final bool external;
+
+  factory TargetServiceSource.fromJson(Map<String, dynamic> j) =>
+      TargetServiceSource(
+        ski: j['ski'] as String? ?? '',
+        host: j['host'] as String? ?? '',
+        zone: j['zone'] as String?,
+        requestedBy: j['requestedBy'] as String?,
+        external: j['external'] == true,
+      );
 }

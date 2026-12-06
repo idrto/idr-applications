@@ -215,8 +215,8 @@ String _pickOrg(String email) =>
 
 Future<bool> _noAdminMachine(IdrTarget target) async {
   try {
-    final entity = target.registration?.entityId ?? target.session!.email;
-    if (entity.toLowerCase() != target.session!.email.toLowerCase()) {
+    final entity = target.registration?.entityId ?? target.entityId!;
+    if (entity.toLowerCase() != target.entityId!) {
       return false; // joined someone else's entity: their admin approves
     }
     return !await target.entityRootExists(entity);

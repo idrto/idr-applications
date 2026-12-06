@@ -1,4 +1,4 @@
-import 'package:idr_session/idr_session.dart' show TracedHttpClient;
+import 'package:idr_session/idr_session.dart' show TargetFqhn, TracedHttpClient;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -372,14 +372,25 @@ class IdrTarget {
     }
   }
 
-  /// Whether [entityId] (default: the signed-in email) already has a root CA,
+  /// Entity this account's machines live under (`<host>--<entity>.idr.to`):
+  /// the bound org's slug for Enterprise, the sign-in email otherwise
+  /// (Personal, Service Provider). Null when signed out.
+  String? get entityId {
+    final s = _authSession;
+    return s == null ? null : _entityOf(s);
+  }
+
+  String _entityOf(IdrAuthSession s) =>
+      _userState.enterpriseEntity ?? s.email.trim().toLowerCase();
+
+  /// Whether [entityId] (default: [entityId] of this account) already has a root CA,
   /// i.e. some admin machine set it up. Lookup only.
   Future<bool> entityRootExists([String? entityId]) async {
     final session = await _freshSession();
     if (session == null) throw StateError('sign in first');
     return _enrollClient.entityExists(
       session: session,
-      entityId: entityId ?? session.email,
+      entityId: entityId ?? _entityOf(session),
     );
   }
 
@@ -629,6 +640,9 @@ class IdrTarget {
     }
     final bound = await _auth.bindOrganization(slug);
     _authSession = bound.session;
+    await saveUserState(slug.trim() == 'me'
+        ? _userState.copyWith(clearOrgSlug: true)
+        : _userState.copyWith(orgSlug: bound.slug));
     await hydrateSubscription();
     return (slug: bound.slug, name: bound.name, role: bound.role);
   }
@@ -768,6 +782,7 @@ class IdrTarget {
         return;
       }
       await idrTimed('agent_prepare', _continueAfterRegistration);
+      unawaited(_reportServiceCatalog());
       idrEvent('target.start.completed', attrs: {'status': '$_status', 'agent_status': '$_agentStatus', 'attention': _attention?.code.wire});
     } catch (e) {
       idrEvent('target.start.failed', errorType: 'start_failed', error: e);
@@ -830,7 +845,12 @@ class IdrTarget {
   void _onServicesChanged() {
     _publishState();
     unawaited(_reloadAgentIfRunning());
+    unawaited(_reportServiceCatalog());
   }
+
+  /// Rename a service; it keeps its ID and therefore its grants.
+  Future<String?> renameService(String from, String to) =>
+      _services.rename(from, to);
 
   Future<void> _reloadAgentIfRunning() async {
     if (_agentStatus != AgentRuntimeStatus.running) return;
@@ -936,7 +956,8 @@ class IdrTarget {
     try {
       await b.launcher.registry.bindAccount(b.profile.id, userId: s.userId, email: s.email);
     } on ProfileException catch (e) {
-      await _auth.signOut();
+      // Not signOut(): that would end the account's other profiles' sessions.
+      await _auth.forgetSession();
       _authSession = null;
       throw IdrTargetException(code: IdrTargetErrorCode.authInvalid, message: e.message);
     }
@@ -958,7 +979,7 @@ class IdrTarget {
   }
 
   /// Whether [hostLabel] (in [zone]) is free under [entityId] (defaults to
-  /// session email).
+  /// this account's [entityId]).
   Future<({bool available, String verifiedFqhn})> isHostAvailable({
     required String hostLabel,
     String? entityId,
@@ -969,7 +990,7 @@ class IdrTarget {
     return _registration.isHostAvailable(
       session: session,
       hostLabel: hostLabel,
-      entityId: entityId,
+      entityId: entityId ?? _entityOf(session),
       zone: zone,
     );
   }
@@ -994,6 +1015,7 @@ class IdrTarget {
         label: label,
         payingPartyId: payingPartyId,
         joinEntityId: joinEntityId,
+        orgEntityId: _userState.enterpriseEntity,
         zone: zone,
       );
       _registrationState = withEnroll;
@@ -1035,7 +1057,7 @@ class IdrTarget {
   Future<void> ensureAdminCa({String? entityId, String? package}) async {
     final session = await _freshSession();
     if (session == null) throw StateError('sign in first');
-    final id = (entityId ?? session.email).trim().toLowerCase();
+    final id = (entityId ?? _entityOf(session)).trim().toLowerCase();
     if (id.isEmpty) throw StateError('entityId required');
     await _enrollment.ensureAdminCa(
       session: session,
@@ -1063,6 +1085,41 @@ class IdrTarget {
   Future<bool> holdsRootCa() async =>
       (await _identity.loadAdminCa())?['issuerSki'] is String;
 
+  /// This machine holds a device CA (V1 R1/R2): an Enterprise admin machine
+  /// that signs zones and machines without the root key.
+  Future<bool> holdsDeviceCa() async =>
+      (await _identity.loadDeviceCa())?['ski'] is String;
+
+  /// V1 R2: make this machine an additional Enterprise admin. The root CA is
+  /// read from the backup at [path] only to sign this machine's own device
+  /// CA, then dropped: it is never stored here. Revoking that device CA later
+  /// cuts off everything it signed, without touching the root.
+  Future<void> enrollAdditionalRootAdmin({
+    required String path,
+    required String password,
+  }) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    if (await holdsDeviceCa()) return;
+    final entityId = _entityOf(session);
+    final root = await _caBackup.openRoot(
+      File(path),
+      session: session,
+      password: password,
+      accountEntityId: entityId,
+    );
+    await _enrollment.issueDeviceCa(
+      session: session,
+      rootSki: root['issuerSki'] as String,
+      rootPrivateJwk: Map<String, dynamic>.from(root['privateJwk'] as Map),
+      rootCertPem: root['caCertPem'] as String,
+      entityId: root['entityId'] as String? ?? entityId,
+    );
+    await saveAccountPath('rootAdmin');
+    await saveEnterpriseUiFlags(entityRole: 'adminCa', caRole: 'root');
+    _publishState();
+  }
+
   /// A CA key here has never been exported: show the backup warning.
   Future<bool> needsCaBackup() => _caBackup.needsBackup();
 
@@ -1072,7 +1129,7 @@ class IdrTarget {
   /// The account already has a root CA on another machine and this one has
   /// none: offer Import CA Backup instead of generating a new root.
   Future<bool> needsCaRecovery() async =>
-      !await holdsRootCa() && await entityRootExists();
+      !await holdsRootCa() && !await holdsDeviceCa() && await entityRootExists();
 
   /// Write an encrypted backup of this machine's CAs to [path].
   Future<void> exportCaBackup({
@@ -1086,7 +1143,7 @@ class IdrTarget {
       File(path),
       entityId: root?['entityId'] as String? ??
           _registrationState?.entityId ??
-          session.email,
+          _entityOf(session),
       package: root?['package'] as String? ??
           (root == null ? 'enterprise' : _dpPackage),
       password: password,
@@ -1110,9 +1167,9 @@ class IdrTarget {
       File(path),
       session: session,
       password: password,
-      // Roots are created for the signed-in email; zone keys are bound to the
-      // org by the server (token), so only roots are checked locally.
-      accountEntityId: header.hasRoot ? session.email : '',
+      // Roots are created for this account's entity; zone keys are bound to
+      // the org by the server (token), so only roots are checked locally.
+      accountEntityId: header.hasRoot ? _entityOf(session) : '',
       package: header.hasRoot ? _dpPackage : 'enterprise',
     );
     if (restored.hasRoot) {
@@ -1128,7 +1185,10 @@ class IdrTarget {
 
   /// Forget this machine's local root CA keys. Dev reset only: the server
   /// root must be cleared too, or the next [ensureAdminCa] cannot re-register.
-  Future<void> forgetAdminCa() => _identity.clearAdminCa();
+  Future<void> forgetAdminCa() async {
+    await _identity.clearAdminCa();
+    await _identity.clearDeviceCa();
+  }
 
   /// Admin: list pending CSR enrollments for [entityId].
   Future<List<EnrollmentRequest>> listPendingEnrollments(
@@ -1143,7 +1203,9 @@ class IdrTarget {
         (ca['issuerSki'] as String?)?.isNotEmpty == true &&
         ca['privateJwk'] is Map &&
         (ca['caCertPem'] as String?)?.contains('BEGIN CERTIFICATE') == true;
-    if (!hasCa && ((await _identity.loadZoneCas()).isEmpty || ca != null)) {
+    if (!hasCa &&
+        !await holdsDeviceCa() &&
+        ((await _identity.loadZoneCas()).isEmpty || ca != null)) {
       await ensureAdminCa(entityId: entityId);
     }
     final list = await _enrollment.listPending(
@@ -1173,12 +1235,13 @@ class IdrTarget {
     Map<String, dynamic>? issuerPrivateJwk,
     String? payingPartyId,
     String? zone,
+    SourceTargetAccess? access,
   }) async {
     final session = await _freshSession();
     if (session == null) throw StateError('sign in first');
     final eid = (entityId ??
             _registrationState?.entityId ??
-            session.email)
+            _entityOf(session))
         .trim()
         .toLowerCase();
     if (eid.isEmpty) throw StateError('entityId required');
@@ -1194,6 +1257,7 @@ class IdrTarget {
       issuerPrivateJwk: issuerPrivateJwk,
       payingPartyId: payingPartyId ?? _registrationState?.payingPartyId,
       zone: zone,
+      access: access,
     );
     _publishState();
     // Same device is admin and target. Sign does not dial Presence;
@@ -1204,6 +1268,77 @@ class IdrTarget {
       if (status == 'approved') {
         await _continueAfterRegistration();
       }
+    }
+  }
+
+  /// Change which Targets an approved Source reaches (owner or zone admin).
+  Future<void> setSourceAccess({
+    required String source,
+    required SourceTargetAccess access,
+  }) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    await _enrollClient.setSourceAccess(
+      session: session,
+      source: source,
+      access: access,
+    );
+  }
+
+  /// A Target's service access policy and the Sources it applies to.
+  /// [catalog]: the Target's services as billing knows them ({id: name}).
+  Future<
+      ({
+        TargetServicePolicy policy,
+        Map<String, String> catalog,
+        List<TargetServiceSource> sources
+      })> targetServices(String target) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    return _enrollClient.targetServices(session: session, target: target);
+  }
+
+  /// Save a Target's service access policy (owner, zone admin, Target owner).
+  Future<void> setTargetServices(
+    String target,
+    TargetServicePolicy policy,
+  ) async {
+    final session = await _freshSession();
+    if (session == null) throw StateError('sign in first');
+    await _enrollClient.setTargetServices(
+      session: session,
+      target: target,
+      policy: policy,
+      catalog: _isThisTarget(target) ? serviceCatalog : null,
+    );
+  }
+
+  /// This Target's services by permanent ID: {id: name}.
+  Map<String, String> get serviceCatalog => {for (final s in services) s.id: s.name};
+
+  bool _isThisTarget(String target) {
+    final mine = _registrationState?.verifiedFqhn;
+    if (mine == null) return false;
+    return TargetFqhn.tryCanonical(target) == TargetFqhn.tryCanonical(mine);
+  }
+
+  /// Tell billing which services this Target has, so grants can name their
+  /// IDs. Best effort: Targets billing does not manage refuse it.
+  Future<void> _reportServiceCatalog() async {
+    final fqhn = _registrationState?.verifiedFqhn;
+    // Only Enterprise Targets have service policies.
+    if (fqhn == null || _userState.enterpriseEntity == null) return;
+    final session = await _freshSession();
+    if (session == null) return;
+    try {
+      await _enrollClient.setTargetServiceCatalog(
+        session: session,
+        target: fqhn,
+        catalog: serviceCatalog,
+      );
+    } catch (e) {
+      idrEvent('target.service_catalog_report_failed',
+          errorType: 'catalog_report_failed', error: e);
     }
   }
 
@@ -1298,9 +1433,11 @@ class IdrTarget {
 
   /// Zone admin: make [zone]'s key on this machine and ask the root admin to
   /// sign it (or a new sub-zone). `approved` once usable, else `pending`.
+  /// [renew]: drop the key held here first (signed for a revoked zone).
   Future<String> requestZoneKey({
     required String zone,
     required String entityId,
+    bool renew = false,
   }) async {
     final session = await _freshSession();
     if (session == null) throw StateError('sign in first');
@@ -1308,6 +1445,7 @@ class IdrTarget {
       session: session,
       entityId: entityId.trim().toLowerCase(),
       zone: zone,
+      renew: renew,
     );
   }
 
@@ -1442,6 +1580,9 @@ class IdrTarget {
         _publishState();
       },
     );
+    // Active now: billing needs the catalog before any name-based zone
+    // ceiling can map to this Target's service IDs (fail closed otherwise).
+    if (result == 'approved') unawaited(_reportServiceCatalog());
     return result;
   }
 

@@ -1,4 +1,5 @@
-import 'package:idr_session/idr_session.dart' show httpFailure, TracedHttpClient;
+import 'package:idr_session/idr_session.dart'
+    show httpFailure, TargetFqhn, TracedHttpClient;
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -164,7 +165,8 @@ class RegistrationClient {
       if (fqhn == null || fqhn.isEmpty) {
         throw StateError('host register missing verifiedFqhn');
       }
-      if (zone != null && !fqhn.startsWith('$label.$zone--')) {
+      // Any spelling (`tfin.fin--acme`, `tfin-2efin--acme-2d71068a`).
+      if (zone != null && TargetFqhn.parts(fqhn)?.host != '$label.$zone') {
         // An older billing drops the zone; never serve a name without it.
         throw StateError(
           'host register returned $fqhn without zone $zone; update billing',

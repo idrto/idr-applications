@@ -68,20 +68,30 @@ void main() {
     );
   });
 
-  test('issues a root-signed zone authority and keeps its key locally', () async {
+  test('V1: the root signs a device CA (R1), R1 signs the zone; keys stay here', () async {
     final m = manager();
     final zone = await m.issueZoneAuthority(session: session, zone: 'Zone-A');
 
-    final sent = body('issue-delegate');
+    final delegates = requests
+        .where((r) => r.url.path.endsWith('issue-delegate'))
+        .map((r) => jsonDecode(r.body) as Map<String, dynamic>)
+        .toList();
+    expect(delegates.map((d) => d['kind']), ['interim_admin', 'zone_authority']);
     final root = (await DpIdentityStore(store).loadAdminCa())!;
+    final device = (await DpIdentityStore(store).loadDeviceCa())!;
+    expect(delegates.first['issuerSki'], root['issuerSki']);
+    expect((delegates.first['credential'] as Map)['issuerSki'], root['issuerSki']);
+    expect(device['chainPem'], contains((root['caCertPem'] as String).trim()));
+
+    final sent = body('issue-delegate');
     final cred = sent['credential'] as Map<String, dynamic>;
     expect(sent['kind'], 'zone_authority');
     expect(sent['zone'], 'zone-a');
-    expect(sent['issuerSki'], root['issuerSki']);
+    expect(sent['issuerSki'], device['ski']);
     expect(sent['zoneCertPem'], contains('BEGIN CERTIFICATE'));
     expect(cred['kind'], 'zone_authority');
     expect(cred['zone'], 'zone-a');
-    expect(cred['issuerSki'], root['issuerSki']);
+    expect(cred['issuerSki'], device['ski']);
     expect(cred['ski'], zone.ski);
     expect(cred['package'], 'enterprise');
     expect((cred['signature'] as String).split('.'), hasLength(3));
@@ -101,14 +111,16 @@ void main() {
     expect(saved['ski'], zone.ski);
     expect(saved['deviceId'], 'dev-zone-a');
     expect(saved['chainPem'], contains((saved['certPem'] as String).trim()));
+    // zone → R1 → root.
+    expect(saved['chainPem'], contains((device['certPem'] as String).trim()));
     expect(saved['chainPem'], contains((root['caCertPem'] as String).trim()));
     expect((saved['privateJwk'] as Map)['d'], isNotEmpty);
 
-    // Idempotent: a second call reuses the stored zone, no new request.
+    // Idempotent: a second call reuses the stored zone and R1, no new request.
     final again = await m.issueZoneAuthority(session: session, zone: 'zone-a');
     expect(again.ski, zone.ski);
     expect(requests.where((r) => r.url.path.endsWith('issue-delegate')),
-        hasLength(1));
+        hasLength(2));
   }, skip: skip);
 
   test('stores nothing when billing refuses the zone', () async {
@@ -177,17 +189,35 @@ void main() {
 
     final sent = body('enroll-approve');
     expect(sent['issuerSki'], zone.ski);
-    expect((sent['issuerPrivateJwk'] as Map)['x'],
-        (saved['privateJwk'] as Map)['x']);
-    expect((sent['credential'] as Map)['zone'], 'zone-a');
+    // The CA private key never leaves this machine: the credential is
+    // signed here with the zone key, for this request's key.
+    expect(sent.containsKey('issuerPrivateJwk'), isFalse);
+    expect(jsonEncode(sent), isNot(contains((saved['privateJwk'] as Map)['d'])));
+    final cred = sent['credential'] as Map;
+    expect(cred['zone'], 'zone-a');
+    expect(cred['issuerSki'], zone.ski);
+    expect(cred['ski'], member.ski);
+    expect(cred['signature'], isA<String>());
     final chain = sent['chainPem'] as String;
     expect(chain, startsWith((sent['leafPem'] as String).trim()));
     expect(chain, contains((saved['chainPem'] as String).trim()));
   }, skip: skip);
 
-  test('approve(zone:) without that zone CA here fails clearly', () async {
+  test('approve(zone:) without any zone or root CA here fails clearly', () async {
+    // A fresh store: no root CA (owner fallback) and no zone key.
+    final bareStore = SessionStore(storage: MemoryStorage());
+    final bare = EnrollmentManager(
+      enroll: EnrollClient(
+        controlPlaneUrl: 'http://cp.test',
+        httpClient: MockClient((r) async => respond(r)),
+      ),
+      registration: RegistrationClient(
+          controlPlaneUrl: 'http://cp.test', store: bareStore),
+      identity: DpIdentityStore(bareStore),
+      requireCrypto: () => crypto,
+    );
     await expectLater(
-      manager().approve(
+      bare.approve(
           session: session, enrollId: 'x', entityId: entity, zone: 'zone-z'),
       throwsA(isA<IdrTargetException>().having(
           (e) => e.message, 'message', contains('zone-z'))),
@@ -255,7 +285,7 @@ void main() {
         throwsArgumentError);
   });
 
-  test('zone admin key: requested here, signed by the root, then signs '
+  test('zone admin key: requested here, signed by the device CA, then signs '
       'its zone', () async {
     // The zone admin's machine has no root CA, only its own store.
     final adminStore = SessionStore(storage: MemoryStorage());
@@ -313,9 +343,11 @@ void main() {
         .approve(session: session, enrollId: 'zk-1', entityId: entity);
     final signed = body('enroll-approve');
     final root = (await DpIdentityStore(store).loadAdminCa())!;
+    final device = (await DpIdentityStore(store).loadDeviceCa())!;
     final cred = signed['credential'] as Map<String, dynamic>;
-    expect(signed['issuerSki'], root['issuerSki']);
+    expect(signed['issuerSki'], device['ski']);
     expect(signed['leafPem'], contains('BEGIN CERTIFICATE'));
+    expect(signed['chainPem'], contains((device['certPem'] as String).trim()));
     expect(signed['chainPem'], contains((root['caCertPem'] as String).trim()));
     expect(signed, isNot(contains('issuerPrivateJwk')));
     expect(cred['kind'], 'zone_authority');
@@ -340,5 +372,41 @@ void main() {
         await admin.requestZoneKey(
             session: session, entityId: entity, zone: 'fin'),
         'approved');
+
+    // V1: that fin key (fin → R1 → root, path length 1) signs a sub-zone's
+    // key itself: no owner, no root, no R1 involved.
+    final sub = crypto.generateEd25519();
+    respond = (r) {
+      if (r.url.path.endsWith('enroll-list')) {
+        return http.Response(
+            jsonEncode({
+              'enrollments': [
+                {
+                  'enrollId': 'zk-2',
+                  'kind': 'zone_authority',
+                  'zone': 'game.fin',
+                  'ski': sub.ski,
+                  'publicJwk': sub.publicJwk,
+                  'csrPem': crypto.buildCsr(
+                      privatePem: sub.privatePem, fqhn: 'game.fin.zone--$entity'),
+                  'status': 'pending',
+                },
+              ],
+            }),
+            200);
+      }
+      if (r.url.path.endsWith('/delegates')) {
+        return http.Response(jsonEncode({'zones': []}), 200);
+      }
+      return http.Response(jsonEncode({'status': 'approved'}), 200);
+    };
+    requests.clear();
+    await admin.approve(session: session, enrollId: 'zk-2', entityId: entity);
+    final subSigned = body('enroll-approve');
+    expect(subSigned['issuerSki'], key['ski']);
+    expect((subSigned['credential'] as Map)['issuerSki'], key['ski']);
+    expect(subSigned['chainPem'], contains((key['certPem'] as String).trim()));
+    expect(subSigned['chainPem'], contains((device['certPem'] as String).trim()));
+    expect(requests.where((r) => r.url.path.endsWith('issue-delegate')), isEmpty);
   }, skip: skip);
 }

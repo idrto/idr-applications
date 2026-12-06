@@ -63,6 +63,7 @@ class _FakeCrypto implements IdrCrypto {
     required String childCommonName,
     required Map<String, dynamic> parentPrivateJwk,
     required String parentCommonName,
+    int pathLen = 0,
   }) =>
       throw UnimplementedError();
 }
@@ -143,5 +144,55 @@ void main() {
     expect(await mgr.enroll(targetFqhn: 'pc--me@x.com', sourceLabel: 'laptop'),
         host);
     expect(calls, isEmpty);
+  });
+
+  test('an approval given while away is picked up by one check', () async {
+    var status = 'pending';
+    final client = MockClient((req) async {
+      if (req.url.path.endsWith('/enroll-create')) {
+        return http.Response(
+            jsonEncode({'enrollId': 'e1', 'pullToken': 'pt'}), 200);
+      }
+      if (status == 'offline') throw http.ClientException('offline');
+      return http.Response(
+        jsonEncode({
+          'status': status,
+          'ski': 'SKI1',
+          'certPem': 'LEAF',
+          'credential': {'issuerSki': 'CA', 'signature': 'sig'},
+        }),
+        200,
+      );
+    });
+    final mgr = SourceIdentityManager(
+      storage: _MemStorage(),
+      enroll: DelegatePermissionsClient(
+        billingBaseUrl: 'http://billing.test',
+        sessionCookie: () async => 'c',
+        httpClient: client,
+      ),
+      crypto: _FakeCrypto.new,
+    );
+    // The first run gives up while the admin hasn't decided (CLI quit).
+    await expectLater(
+      mgr.enroll(
+        targetFqhn: 'pc--me@x.com',
+        sourceLabel: 'laptop',
+        pullTimeout: Duration.zero,
+      ),
+      throwsA(isA<IdrSourceException>()),
+    );
+    expect(await mgr.pendingEnrollment(),
+        (host: 'laptop--me@x.com', target: 'pc--me@x.com'));
+
+    status = 'offline';
+    expect(await mgr.checkPendingEnrollment(), isNull);
+    status = 'pending';
+    expect(await mgr.checkPendingEnrollment(), isNull);
+
+    status = 'approved';
+    expect(await mgr.checkPendingEnrollment(), 'laptop--me@x.com');
+    expect(await mgr.pendingEnrollment(), isNull);
+    expect(await mgr.approvedIdentityJson(), isNotNull);
   });
 }

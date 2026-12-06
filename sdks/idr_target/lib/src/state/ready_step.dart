@@ -48,6 +48,14 @@ sealed class TargetReadyStep {
       return const Ready();
     }
 
+    // Enterprise zone admin: manages their zones from home; using this
+    // device as a Target is optional, as for the root admin.
+    if (plan == IdrBusinessPlan.enterprise &&
+        userState.accountPath == 'zoneAdmin' &&
+        userState.enterpriseEntityConfirmed) {
+      return const Ready();
+    }
+
     // Enterprise join Target: confirm entity before host registration.
     if (plan == IdrBusinessPlan.enterprise &&
         !userState.enterpriseEntityConfirmed) {

@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:idr_cli_core/idr_cli_core.dart';
-import 'package:idr_source/idr_source.dart' show dnsFqhn;
+import 'package:idr_source/idr_source.dart' show IdrSourceException, dnsFqhn;
 
 import 'bootstrap.dart';
 import 'commands/transfer.dart';
@@ -22,23 +22,53 @@ Future<Menu> idrMenu() => withSource((source) async {
       ],
     );
   }
-  final enrolled = await source.enrolledSourceHost();
-  final target = s.fqhn;
+  var enrolled = await source.enrolledSourceHost();
+  // An enroll request from an earlier run: the admin may have approved it
+  // (or refused it) while this machine was away. Ask billing once.
+  String? news;
+  if (enrolled == null && await source.pendingEnrollment() != null) {
+    try {
+      enrolled = await source.checkPendingEnrollment();
+      if (enrolled != null) news = 'Approved by the admin while you were away.';
+    } on IdrSourceException catch (e) {
+      news = '${e.message} Enroll again to send a new request.';
+    }
+  }
+  final pending = enrolled == null ? await source.pendingEnrollment() : null;
+  final target = source.state.fqhn;
+  final asked = pending == null || pending.target.isEmpty ? null : pending.target;
   return (
     title: 'IDR',
     header: [
       'Signed in as ${session.email}',
-      enrolled == null
-          ? 'Source device: not enrolled yet'
-          : 'Source device: enrolled as $enrolled',
+      enrolled != null
+          ? 'Source device: enrolled as $enrolled'
+          : pending != null
+          ? 'Source device: ${pending.host} is waiting for admin approval'
+              '${asked == null ? '' : ' (${dnsFqhn(asked)})'}'
+          : 'Source device: not enrolled yet',
+      ?news,
       if (target != null) 'Target: ${dnsFqhn(target)}',
-      if (enrolled == null)
+      if (pending != null)
+        'Next step: an admin of the Target approves it; then check again here.'
+      else if (enrolled == null)
         'Next step: enroll this machine with a Target, then an admin approves it.',
       'Zones, approvals and revocation are managed with idr on the admin '
           'machine.',
     ].join('\n'),
     items: <MenuItem>[
-      if (enrolled == null) ...[
+      if (pending != null)
+        (
+          'Check approval (wait for the admin)',
+          () => [
+            'enroll',
+            ?asked,
+            // Same label, so the request already sent is the one checked.
+            '--label',
+            pending.host.split('--').first,
+          ],
+        )
+      else if (enrolled == null) ...[
         (
           target == null
               ? 'Enroll this machine with a Target'

@@ -53,6 +53,185 @@ class _OrganizationSectionState extends State<OrganizationSection> {
   }
 }
 
+/// "Create zone": name, parent, live path preview, who manages it. Issues
+/// the zone certificate (root admin machine only). Paths are leaf-first like
+/// the FQHN: `game` under `fin` is `game.fin` (`m2.game.fin--acme.idr.to`).
+Future<void> showAddZoneDialog(BuildContext context, TargetController c) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => _CreateZoneDialog(controller: c),
+    );
+
+class _CreateZoneDialog extends StatefulWidget {
+  const _CreateZoneDialog({required this.controller});
+
+  final TargetController controller;
+
+  @override
+  State<_CreateZoneDialog> createState() => _CreateZoneDialogState();
+}
+
+class _CreateZoneDialogState extends State<_CreateZoneDialog> {
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  String _parent = '';
+  bool _delegate = false;
+  String? _error;
+  bool _busy = false;
+
+  TargetController get c => widget.controller;
+
+  String get _path {
+    final n = _name.text.trim().toLowerCase();
+    return _parent.isEmpty ? n : '$n.$_parent';
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    final n = _name.text.trim().toLowerCase();
+    if (!EnterpriseFqhn.isValidZoneLabel(n)) {
+      setState(() => _error = 'Use lowercase letters, numbers and hyphens.');
+      return;
+    }
+    // A revoked zone (no certificate) is brought back with a new one.
+    if (c.target.enterpriseZones.any((z) => z.pathKey == _path && z.hasCertificate)) {
+      setState(() => _error = 'Zone $_path already exists.');
+      return;
+    }
+    final email = _email.text.trim().toLowerCase();
+    if (_delegate && !email.contains('@')) {
+      setState(() => _error = 'Enter the administrator email.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final path = _path;
+    await c.addZone(path, n);
+    if (c.error == null && _delegate) {
+      await c.addToZone(path, email, role: 'admin');
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (c.error == null) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _error = c.error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zones = c.target.enterpriseZones;
+    final slug = c.org?.slug ?? 'org';
+    final preview = _name.text.trim().isEmpty
+        ? (_parent.isEmpty ? 'zone' : 'zone.$_parent')
+        : _path;
+    return IdrFormDialog(
+      title: 'Create zone',
+      subtitle: 'Organize devices and manage access.',
+      icon: Icons.account_tree_outlined,
+      body: [
+        IdrField(
+          label: 'Zone name',
+          required: true,
+          child: IdrTextField(
+            controller: _name,
+            hint: 'e.g. fin',
+            mono: true,
+            onChanged: (_) => setState(() => _error = null),
+          ),
+        ),
+        const SizedBox(height: 12),
+        IdrField(
+          label: 'Parent zone',
+          child: IdrSelect<String>(
+            value: _parent,
+            options: [
+              const IdrOption(value: '', label: 'Root (no parent)'),
+              for (final z in zones) IdrOption(value: z.pathKey, label: z.pathKey),
+            ],
+            onChanged: (v) => setState(() => _parent = v),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: IdrColors.zinc50,
+            border: Border.all(color: IdrColors.zinc200),
+            borderRadius: BorderRadius.circular(IdrRadius.sm),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Zone path', style: IdrText.body(size: 12, color: IdrColors.zinc500)),
+              SelectableText(
+                preview,
+                style: IdrText.mono(size: 13, color: IdrColors.accent),
+              ),
+              Text(
+                'Devices: host.$preview--$slug.idr.to',
+                style: IdrText.body(size: 12, color: IdrColors.zinc500),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Zone management',
+          style: IdrText.body(size: 13, weight: FontWeight.w600, color: IdrColors.zinc800),
+        ),
+        const SizedBox(height: 6),
+        IdrChoice(
+          title: 'Manage myself',
+          description: 'You keep managing this zone (default).',
+          selected: !_delegate,
+          onTap: () => setState(() => _delegate = false),
+        ),
+        IdrChoice(
+          title: 'Assign a Zone Admin',
+          description: 'Invite another administrator now. You keep parent authority.',
+          selected: _delegate,
+          onTap: () => setState(() => _delegate = true),
+        ),
+        if (_delegate) ...[
+          const SizedBox(height: 4),
+          IdrField(
+            label: 'Administrator email',
+            child: IdrTextField(controller: _email, hint: 'admin@example.com'),
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 10),
+          Text(_error!, style: IdrText.body(size: 12, color: IdrColors.red600)),
+        ],
+      ],
+      actions: [
+        IdrButton(
+          label: 'Cancel',
+          size: IdrButtonSize.sm,
+          onPressed: _busy ? null : () => Navigator.pop(context),
+        ),
+        IdrButton(
+          label: 'Create zone',
+          variant: IdrButtonVariant.primary,
+          size: IdrButtonSize.sm,
+          loading: _busy,
+          onPressed: _busy ? null : _create,
+        ),
+      ],
+    );
+  }
+}
+
 class _ZonesTab extends StatefulWidget {
   const _ZonesTab({required this.controller});
 
@@ -67,7 +246,7 @@ class _ZonesTabState extends State<_ZonesTab> {
   bool _billingUnknown = false;
 
   TargetController get c => widget.controller;
-  bool get _root => c.isAdminMachine && c.user.enterpriseCaRole == 'root';
+  bool get _root => c.canIssueZones;
 
   @override
   void initState() {
@@ -101,43 +280,8 @@ class _ZonesTabState extends State<_ZonesTab> {
   }
 
   Future<void> _addZone() async {
-    final path = TextEditingController();
-    final name = TextEditingController();
-    final go = await showIdrDialog<bool>(
-      context: context,
-      title: 'Add zone',
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          IdrField(
-            label: 'Zone path',
-            required: true,
-            hint:
-                'e.g. fin, or fin.apac for a sub-zone (add the parent first).',
-            child: IdrTextField(controller: path, hint: 'fin', mono: true),
-          ),
-          const SizedBox(height: 12),
-          IdrField(
-            label: 'Display name',
-            child: IdrTextField(controller: name, hint: 'Finance'),
-          ),
-          const SizedBox(height: 16),
-          Builder(
-            builder: (ctx) => IdrButton(
-              label: 'Issue certificate',
-              variant: IdrButtonVariant.primary,
-              onPressed: () => Navigator.of(ctx).pop(true),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (go == true) {
-      await c.addZone(path.text, name.text);
-      await _load();
-    }
-    path.dispose();
-    name.dispose();
+    await showAddZoneDialog(context, c);
+    await _load();
   }
 
   Future<void> _policyDialog(EnterpriseZone z) async {
@@ -370,6 +514,30 @@ class _ZonesTabState extends State<_ZonesTab> {
                       ),
                     ],
                   ),
+                  if (!z.hasCertificate && _root) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Revoked. Issue a new certificate to use this zone again; add its admins again, and members re-enroll.',
+                            style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IdrButton(
+                          label: 'Issue new certificate',
+                          size: IdrButtonSize.sm,
+                          onPressed: c.busy
+                              ? null
+                              : () async {
+                                  await c.addZone(z.pathKey, z.displayName);
+                                  await _load();
+                                },
+                        ),
+                      ],
+                    ),
+                  ],
                   if (z.hasCertificate && _root) ...[
                     const SizedBox(height: 8),
                     Row(

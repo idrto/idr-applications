@@ -30,8 +30,9 @@ class FileAuthStorage implements BillingAuthStorage {
   /// The backing file (watch its folder to see other processes' writes).
   File get file => _file;
 
-  /// File locks don't exclude callers within one process: queue them here.
-  Future<void> _queue = Future<void>.value();
+  /// File locks don't exclude callers within one process: queue them here,
+  /// per file, so two instances on one file never race the `.tmp` rename.
+  static final _queues = <String, Future<void>>{};
 
   static File _defaultFile() =>
       File(p.join(idrSourceDirectory.path, 'secure', 'auth.json'));
@@ -48,7 +49,8 @@ class FileAuthStorage implements BillingAuthStorage {
 
   Future<T> _locked<T>(T Function(Map<String, String> map) op, {required bool write}) {
     final done = Completer<T>();
-    _queue = _queue.then((_) async {
+    final key = p.canonicalize(_file.path);
+    _queues[key] = (_queues[key] ?? Future<void>.value()).then((_) async {
       try {
         await _file.parent.create(recursive: true);
         final lock = await File('${_file.path}.lock').open(mode: FileMode.append);
@@ -86,7 +88,17 @@ class FileAuthStorage implements BillingAuthStorage {
       flush: true,
     );
     if (!Platform.isWindows) await Process.run('chmod', ['600', tmp.path]);
-    await tmp.rename(_file.path);
+    // Windows refuses the replace while another process (a virus scanner,
+    // the indexer) briefly holds the file: retry for up to ~1 s.
+    for (var i = 1;; i++) {
+      try {
+        await tmp.rename(_file.path);
+        return;
+      } on FileSystemException {
+        if (!Platform.isWindows || i >= 10) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 20 * i));
+      }
+    }
   }
 
   Uint8List _dpapi(Uint8List data, {required bool protect}) {

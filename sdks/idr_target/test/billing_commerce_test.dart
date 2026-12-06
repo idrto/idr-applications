@@ -318,6 +318,20 @@ void main() {
       );
       expect(step, isA<BillingRequired>());
     });
+
+    test('zone admin reaches home without a host; a member registers', () {
+      TargetReadyStep at(String path) => TargetReadyStep.resolve(
+        session: signedIn,
+        userState: TargetUserState(
+          planCode: IdrBusinessPlan.enterprise.planCode,
+          hasActivePlan: true,
+          accountPath: path,
+          enterpriseEntityConfirmed: true,
+        ),
+      );
+      expect(at('zoneAdmin'), isA<Ready>());
+      expect(at('joinTarget'), isA<RegistrationRequired>());
+    });
   });
 
   group('IdrTarget hydrate + checkout', () {

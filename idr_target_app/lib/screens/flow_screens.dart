@@ -1020,11 +1020,24 @@ class RegisterScreen extends StatelessWidget {
   }
 }
 
+/// Enterprise "Register device": [RegisterForm] in a dialog.
+Future<void> showRegisterDeviceDialog(BuildContext context, TargetController c) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => ListenableBuilder(
+        listenable: c,
+        builder: (_, _) => RegisterForm(controller: c, dialog: true),
+      ),
+    );
+
 /// Host registration form (`idr <mode> register <host>`), for every mode.
 class RegisterForm extends StatefulWidget {
-  const RegisterForm({super.key, required this.controller});
+  const RegisterForm({super.key, required this.controller, this.dialog = false});
 
   final TargetController controller;
+
+  /// Laid out as the Register device dialog (closes once registered).
+  final bool dialog;
 
   @override
   State<RegisterForm> createState() => _RegisterFormState();
@@ -1033,7 +1046,6 @@ class RegisterForm extends StatefulWidget {
 class _RegisterFormState extends State<RegisterForm> {
   final _host = TextEditingController();
   final _zone = TextEditingController();
-  final _entity = TextEditingController();
   final _tenantId = TextEditingController();
   final _tenantName = TextEditingController();
   final _tenantOrg = TextEditingController();
@@ -1041,15 +1053,44 @@ class _RegisterFormState extends State<RegisterForm> {
   String? _hostHint;
   bool _checking = false;
 
+  /// Register was pressed in the dialog: its error shows there, not behind it.
+  bool _tried = false;
+
+  /// Enterprise: where the user's role lets this machine register (org root
+  /// and/or zones); null while loading. Personal/SP don't use it.
+  RegisterScope? _scope;
+
   TargetController get c => widget.controller;
   IdrBusinessPlan get plan => c.plan ?? IdrBusinessPlan.personal;
+  bool get _enterprise => plan == IdrBusinessPlan.enterprise;
+
+  /// '' = organization root, else a zone path.
+  List<String> get _places => [
+    if (_scope?.root ?? false) '',
+    for (final z in _scope?.zones ?? const <ZoneChoice>[]) z.zone,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    if (_enterprise) {
+      c.registrationScope().then((s) {
+        if (!mounted) return;
+        setState(() {
+          _scope = s;
+          // Root first; a zone-only user starts in their first zone.
+          final places = _places;
+          _zone.text = places.isEmpty ? '' : places.first;
+        });
+      });
+    }
+  }
 
   @override
   void dispose() {
     for (final t in [
       _host,
       _zone,
-      _entity,
       _tenantId,
       _tenantName,
       _tenantOrg,
@@ -1061,8 +1102,50 @@ class _RegisterFormState extends State<RegisterForm> {
 
   String? get _zoneValue =>
       _zone.text.trim().isEmpty ? null : _zone.text.trim().toLowerCase();
-  String? get _entityValue =>
-      _entity.text.trim().isEmpty ? null : _entity.text.trim().toLowerCase();
+
+  /// Zone choice for Enterprise: nothing when there is one place (it is
+  /// used automatically), a selector limited to the user's places otherwise.
+  List<Widget> _zonePicker() {
+    final scope = _scope;
+    if (!_enterprise) return const [];
+    if (scope == null) {
+      return [
+        const SizedBox(height: 12),
+        Text('Checking your zones…', style: IdrText.body(size: 12, color: IdrColors.zinc500)),
+      ];
+    }
+    final places = _places;
+    if (places.isEmpty) {
+      return const [
+        SizedBox(height: 14),
+        IdrAlert(
+          tone: IdrTone.warning,
+          title: 'No zone yet',
+          message: 'Ask the organization owner or a zone admin to add you to a zone.',
+        ),
+      ];
+    }
+    if (places.length == 1) return const [];
+    String role(String z) => scope.zones.firstWhere((x) => x.zone == z).role;
+    return [
+      const SizedBox(height: 14),
+      IdrField(
+        label: 'Zone',
+        hint: 'Only zones you belong to are listed.',
+        child: IdrSelect<String>(
+          value: _zone.text,
+          options: [
+            for (final p in places)
+              IdrOption(value: p, label: p.isEmpty ? 'Organization root' : '$p (${role(p)})'),
+          ],
+          onChanged: (v) => setState(() {
+            _zone.text = v;
+            _hostHint = null;
+          }),
+        ),
+      ),
+    ];
+  }
 
   Future<void> _check() async {
     final problem = TargetController.hostProblem(_host.text);
@@ -1074,7 +1157,7 @@ class _RegisterFormState extends State<RegisterForm> {
     final r = await c.checkHost(
       _host.text,
       zone: _zoneValue,
-      entityId: _entityValue,
+      entityId: _scope?.entityId,
     );
     if (!mounted) return;
     setState(() {
@@ -1087,13 +1170,93 @@ class _RegisterFormState extends State<RegisterForm> {
     });
   }
 
+  Future<void> _register() async {
+    setState(() => _tried = true);
+    await c.registerMachine(
+      _host.text,
+      zone: _zoneValue,
+      tenantId: _tenant,
+    );
+    if (widget.dialog && mounted && c.registration != null) {
+      Navigator.pop(context);
+    }
+  }
+
+  /// The dialog: host, zone (only when there's a choice), address preview.
+  Widget _dialog(bool ready) {
+    final host = _host.text.trim().toLowerCase();
+    final entity = _scope?.entityId ?? c.target.entityId ?? 'company';
+    final address = dnsFqhn(
+      '${EnterpriseFqhn.leftHand(hostLabel: host.isEmpty ? 'workstation' : host, zonePath: EnterpriseFqhn.parseZonePath(_zone.text))}'
+      '--$entity.idr.to',
+    );
+    return IdrFormDialog(
+      icon: Icons.desktop_windows_outlined,
+      title: 'Register this device',
+      subtitle: 'Enable this device as an IDR Target.',
+      body: [
+        if (_tried && !c.busy && c.error != null) ...[
+          IdrAlert(tone: IdrTone.error, title: 'Could not register', message: c.error),
+          const SizedBox(height: 14),
+        ],
+        IdrField(
+          label: 'Host name',
+          required: true,
+          hint: _hostHint ?? 'Lowercase letters, numbers and hyphens.',
+          child: IdrTextField(
+            controller: _host,
+            hint: 'e.g. workstation',
+            onChanged: (_) => setState(() => _hostHint = null),
+          ),
+        ),
+        ..._zonePicker(),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          decoration: BoxDecoration(color: IdrColors.zinc50, borderRadius: BorderRadius.circular(IdrRadius.lg)),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Device address', style: IdrText.body(size: 12, color: IdrColors.zinc500)),
+                    const SizedBox(height: 4),
+                    Text(address, style: IdrText.body(weight: FontWeight.w600, color: IdrColors.accent)),
+                  ],
+                ),
+              ),
+              IdrButton(
+                label: 'Check',
+                variant: IdrButtonVariant.ghost,
+                size: IdrButtonSize.sm,
+                loading: _checking,
+                onPressed: c.busy || _checking || host.isEmpty ? null : _check,
+              ),
+            ],
+          ),
+        ),
+      ],
+      actions: [
+        IdrButton(label: 'Cancel', onPressed: () => Navigator.pop(context)),
+        IdrButton(
+          label: 'Register device',
+          variant: IdrButtonVariant.primary,
+          loading: c.busy,
+          onPressed: c.busy || !ready ? null : _register,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isProvider = plan == IdrBusinessPlan.serviceProvider;
-    final isEnterprise = plan == IdrBusinessPlan.enterprise;
     final ready =
         TargetController.hostProblem(_host.text) == null &&
-        (!isProvider || _tenant != null);
+        (!isProvider || _tenant != null) &&
+        (!_enterprise || _places.isNotEmpty);
+    if (widget.dialog) return _dialog(ready);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1110,23 +1273,7 @@ class _RegisterFormState extends State<RegisterForm> {
             onChanged: (_) => setState(() => _hostHint = null),
           ),
         ),
-        if (isEnterprise) ...[
-          const SizedBox(height: 12),
-          IdrField(
-            label: 'Zone',
-            hint: 'Optional department, e.g. fin or fin.apac.',
-            child: IdrTextField(controller: _zone, hint: 'fin'),
-          ),
-          const SizedBox(height: 12),
-          IdrAccordion(
-            label: 'Advanced',
-            child: IdrField(
-              label: 'Join entity',
-              hint: 'Owner sign-in email. Needed when you are not the organization owner.',
-              child: IdrTextField(controller: _entity, hint: 'owner@acme.com'),
-            ),
-          ),
-        ],
+        ..._zonePicker(),
         const SizedBox(height: 16),
         Row(
           children: [
@@ -1146,14 +1293,7 @@ class _RegisterFormState extends State<RegisterForm> {
                 label: 'Register',
                 variant: IdrButtonVariant.primary,
                 loading: c.busy,
-                onPressed: c.busy || !ready
-                    ? null
-                    : () => c.registerMachine(
-                        _host.text,
-                        zone: _zoneValue,
-                        entityId: _entityValue,
-                        tenantId: _tenant,
-                      ),
+                onPressed: c.busy || !ready ? null : _register,
               ),
             ),
           ],

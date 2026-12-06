@@ -84,6 +84,14 @@ void main() {
       await reg.bindAccount(b.id, userId: 'u1', email: 'me@example.com', plan: 'enterprise', organizationId: 'o9');
     });
 
+    test('sign-in (no role yet) lets one account open a second profile', () async {
+      final a = await reg.create('Admin');
+      final b = await reg.create('Zone');
+      await reg.bindAccount(a.id, userId: 'u1', email: 'me@example.com');
+      await reg.bindAccount(b.id, userId: 'u1', email: 'me@example.com');
+      expect((await reg.get(b.id))!.userId, 'u1');
+    });
+
     test('without a user id the email decides until one arrives', () async {
       final a = await reg.create('A');
       await reg.bindAccount(a.id, email: 'Me@Example.com', plan: 'personal');

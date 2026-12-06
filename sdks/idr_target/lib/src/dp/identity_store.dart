@@ -121,9 +121,22 @@ class DpIdentityStore extends MachineIdentityStore {
   /// Forget the local root CA keys (dev reset after the server root is cleared).
   Future<void> clearAdminCa() => store.deleteSecret(_adminKey);
 
+  static const _deviceCaKey = 'dp.device_ca';
+
+  /// This machine's device intermediate CA (V1 R1/R2, path length 2): `ski`,
+  /// `privateJwk`, `certPem`, `chainPem` (device + root), `deviceId`,
+  /// `entityId`. Enterprise admin machines sign zones and machines with it;
+  /// the root key signs only device CAs.
+  Future<Map<String, dynamic>?> loadDeviceCa() => store.readJson(_deviceCaKey);
+
+  Future<void> saveDeviceCa(Map<String, dynamic> entry) =>
+      store.writeJson(_deviceCaKey, entry);
+
+  Future<void> clearDeviceCa() => store.deleteSecret(_deviceCaKey);
+
   static const _zoneCasKey = 'dp.zone_cas';
 
-  /// Zone CA keys held on this (root admin) machine, by zone (`zone-a`, `fin.apac`).
+  /// Zone CA keys held on this (root admin) machine, by zone (`zone-a`, `apac.fin`).
   Future<Map<String, Map<String, dynamic>>> loadZoneCas() async {
     final raw = await store.readJson(_zoneCasKey);
     return {

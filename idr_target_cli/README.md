@@ -234,7 +234,7 @@ zones:
     policy: no policy (all services), v1
 ```
 
-Zone paths can nest (`fin`, then `fin.apac`): add the parent first.
+Zone paths nest leaf-first like the FQHN (`fin`, then `apac.fin` → `db1.apac.fin--acme.idr.to`): add the parent first.
 
 ### 3. Register Targets
 

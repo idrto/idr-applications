@@ -19,6 +19,12 @@ enum SetupResult { done, needsBilling }
 /// Org `owner` / `admin` can buy and register hosts; `member` cannot.
 bool canBill(String role) => role == 'owner' || role == 'admin';
 
+/// A zone the user may register a Target into (from billing `my-zones`).
+typedef ZoneChoice = ({String zone, String role, bool signs, bool staleKey});
+
+/// [TargetController.registrationScope]: `root` = the org root is allowed.
+typedef RegisterScope = ({String? entityId, bool root, List<ZoneChoice> zones});
+
 /// User-facing text for anything the SDK, billing or the OS can throw.
 String describeError(Object e) {
   if (e is IdrTargetException) return e.message;
@@ -106,6 +112,17 @@ class TargetController extends ChangeNotifier {
   TargetUserState get user => target.userState;
   IdrBusinessPlan? get plan => IdrBusinessPlan.fromPlanCode(user.planCode);
   bool get isAdminMachine => user.accountPath == 'rootAdmin';
+
+  /// Enterprise member who is admin of a zone: home without a host.
+  bool get isZoneAdmin => user.accountPath == 'zoneAdmin';
+
+  /// Zone admin: the zones billing gives a role in, and the zone keys still
+  /// waiting for the root admin's signature (null = not checked yet).
+  List<ZoneChoice> myZoneRoles = const [];
+  Set<String>? zoneKeysPending;
+
+  /// Root CA admin machine: issues zone certificates ([addZone]).
+  bool get canIssueZones => isAdminMachine && user.enterpriseCaRole == 'root';
   bool get covered => user.hasActivePlan;
 
   /// Covered by a free trial, not a paid plan: billing actions buy the plan.
@@ -142,6 +159,7 @@ class TargetController extends ChangeNotifier {
       await target.start(launchAgent: false, refreshAttached: true);
       await _loadLocal();
       if (session == null) await loadLoginOptions();
+      await checkZoneAdmin();
     } catch (e) {
       _fail(e);
     }
@@ -400,15 +418,7 @@ class TargetController extends ChangeNotifier {
     final problem = orgSlugProblem(slug);
     if (problem != null) throw StateError(problem);
     final bound = await _bindOrg(slug);
-    if (!canBill(bound.role)) {
-      await target.bindOrganization('me');
-      await _clearOrg();
-      throw StateError(
-        'You are a ${bound.role} of ${bound.name}. Registering a machine needs '
-        'owner or admin. Ask an owner to change your role, or use `idr` for '
-        'zone-only members.',
-      );
-    }
+    if (!canBill(bound.role)) return _setupInZone(bound);
     _requireNoOtherPlan(IdrBusinessPlan.enterprise, bound.name);
     await target.savePlanSelection(
       planCode: IdrBusinessPlan.enterprise.planCode,
@@ -433,6 +443,127 @@ class TargetController extends ChangeNotifier {
     await _afterPlanChosen();
   });
 
+  /// Zone-only org members (role `member`), like `idr enterprise setup`:
+  /// billing lists the zones they hold a role in. Without one there is
+  /// nothing to register into yet, so the session goes back to personal.
+  Future<void> _setupInZone(TargetOrg bound) async {
+    final scope = await registrationScope();
+    if (scope.zones.isEmpty || scope.entityId == null) {
+      await target.bindOrganization('me');
+      await _clearOrg();
+      throw StateError(
+        'You are a ${bound.role} of ${bound.name} with no zone yet. Ask the '
+        'organization owner or a zone admin to add you to a zone, then try again.',
+      );
+    }
+    await target.savePlanSelection(planCode: IdrBusinessPlan.enterprise.planCode);
+    final zoneAdmin = scope.zones.any((z) => z.role == 'admin');
+    if (user.accountPath == null || (zoneAdmin && !isZoneAdmin)) {
+      await target.saveAccountPath(zoneAdmin ? 'zoneAdmin' : 'joinTarget');
+    }
+    await target.saveEnterpriseUiFlags(entityRole: 'enrollTarget', entityConfirmed: true);
+    await _requestZoneKeys(scope);
+    await _afterPlanChosen();
+  }
+
+  /// Zone admins (and members allowed to approve) sign with their own zone
+  /// key; the root admin signs that key once. Best effort, as in the CLI.
+  Future<void> _requestZoneKeys(RegisterScope scope) async {
+    myZoneRoles = scope.zones;
+    for (final z in scope.zones.where((z) => z.signs)) {
+      try {
+        await target.requestZoneKey(
+          zone: z.zone,
+          entityId: scope.entityId!,
+          renew: z.staleKey,
+        );
+      } catch (_) {}
+    }
+    await refreshZoneKeys();
+  }
+
+  /// A member set up before zone admins had their own home (or made admin
+  /// since): switch to it, and renew zone keys billing calls stale (the zone
+  /// was revoked and issued again). Members with no admin zone stay as they
+  /// are. Never raises.
+  Future<void> checkZoneAdmin() async {
+    if (plan != IdrBusinessPlan.enterprise || session == null) return;
+    if (isAdminMachine || (org != null && canBill(org!.role))) return;
+    if (user.accountPath != 'joinTarget' && !isZoneAdmin) return;
+    final scope = await registrationScope();
+    if (!scope.zones.any((z) => z.role == 'admin') || scope.entityId == null) {
+      return;
+    }
+    if (!isZoneAdmin) {
+      await target.saveAccountPath('zoneAdmin');
+      await target.saveEnterpriseUiFlags(entityConfirmed: true);
+    }
+    await _requestZoneKeys(scope);
+  }
+
+  /// Fetch zone keys the root admin has signed since; the rest stay pending.
+  /// Never raises (called from timers).
+  Future<void> refreshZoneKeys() async {
+    final pending = <String>{};
+    final rejected = <String>[];
+    try {
+      for (final z in await target.zoneKeyRequests()) {
+        switch (await target.pullZoneKey(z)) {
+          case 'pending':
+            pending.add(z);
+          case 'rejected':
+            rejected.add(z);
+        }
+      }
+    } catch (_) {
+      return; // Offline: keep the last known state.
+    }
+    final changed = zoneKeysPending == null ||
+        zoneKeysPending!.length != pending.length ||
+        !zoneKeysPending!.containsAll(pending);
+    zoneKeysPending = pending;
+    if (rejected.isNotEmpty) {
+      error = 'The root admin rejected the zone key for ${rejected.join(', ')}. '
+          'Ask them, then sign in again to request it.';
+      errorCode = null;
+    }
+    if (changed) await checkCaState();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Where this machine may register as an Enterprise Target. The root admin
+  /// machine: the org root only. Everyone else: the zones billing says they
+  /// hold a role in, plus the root for org owners and admins. Billing checks
+  /// the same on enroll; this only decides what the UI offers.
+  Future<RegisterScope> registrationScope() async {
+    if (isAdminMachine) return (entityId: null, root: true, zones: const <ZoneChoice>[]);
+    final root = org != null && canBill(org!.role);
+    try {
+      final j = await target.myZones();
+      return (
+        entityId: j['entityId'] as String?,
+        root: root,
+        zones: [
+          for (final z in (j['zones'] as List? ?? const []).cast<Map>())
+            if (z['exists'] != false && z['role'] is String)
+              (
+                zone: z['zone'] as String,
+                role: z['role'] as String,
+                // A parent zone's key already signs here (inherited admin).
+                signs: z['inherited'] != true &&
+                    (z['role'] == 'admin' || z['membersApprove'] == true),
+                // The zone was revoked and issued again: the key held for
+                // it no longer counts.
+                staleKey: (z['key'] as Map?)?['status'] == 'stale',
+              ),
+        ],
+      );
+    } catch (_) {
+      // Org without Machine AuthN yet, or billing unreachable: no zones.
+      return (entityId: null, root: root, zones: const <ZoneChoice>[]);
+    }
+  }
+
   Future<TargetOrg> _bindOrg(String slug) async {
     try {
       final o = await target.bindOrganization(slug.trim());
@@ -450,7 +581,7 @@ class TargetController extends ChangeNotifier {
   /// A Target whose org has no admin machine can never be approved: make it
   /// the admin instead of starting over (same rule as the CLI).
   Future<void> _promoteToAdmin(TargetOrg o) async {
-    final me = session!.email.trim().toLowerCase();
+    final me = target.entityId!;
     final entity = registration?.entityId.trim().toLowerCase() ?? me;
     if (entity != me) {
       throw StateError(
@@ -760,6 +891,21 @@ class TargetController extends ChangeNotifier {
     if (problem != null) throw StateError('Invalid host name. $problem');
     if (registration != null) return;
     final host = label.trim().toLowerCase();
+    if (plan == IdrBusinessPlan.enterprise) {
+      // The org and zone come from the user's role, never from free input.
+      final scope = await registrationScope();
+      final allowed = zone == null
+          ? scope.root
+          : scope.zones.any((z) => z.zone == zone);
+      if (!allowed) {
+        throw StateError(
+          zone == null
+              ? 'Only organization owners and admins register Targets at the organization root. Pick one of your zones.'
+              : 'You have no role in zone $zone.',
+        );
+      }
+      entityId = scope.entityId;
+    }
     final Tenant? tenant = tenantId == null
         ? null
         : tenants.firstWhere((t) => t.id == tenantId);
@@ -830,7 +976,7 @@ class TargetController extends ChangeNotifier {
   }
 
   String get approverEntity =>
-      (registration?.entityId ?? session!.email).trim().toLowerCase();
+      (registration?.entityId ?? target.entityId!).trim().toLowerCase();
 
   Future<List<EnrollmentRequest>> pendingRequests() async => [
     for (final r in await target.listPendingEnrollments(approverEntity))
@@ -858,17 +1004,19 @@ class TargetController extends ChangeNotifier {
     return true;
   }
 
-  Future<void> approve(EnrollmentRequest r, {String? zone}) =>
+  /// A zone key held here signs its zone and the zones below it; the SDK
+  /// picks it (or the root, for the owner) and refuses when it holds none.
+  Future<void> approve(
+    EnrollmentRequest r, {
+    String? zone,
+    SourceTargetAccess? access,
+  }) =>
       run('Approving ${r.hostLabel}', () async {
-        final keys = await zoneKeysHere();
-        final needed = zone ?? (r.isZoneKey ? null : r.zone);
-        if (needed != null && !keys.contains(needed)) {
-          throw StateError(
-            'This machine has no key for zone $needed. Issue it under '
-            'Organization > Zones first.',
-          );
-        }
-        await target.approveEnrollment(enrollId: r.id, zone: zone);
+        await target.approveEnrollment(
+          enrollId: r.id,
+          zone: zone,
+          access: access,
+        );
       });
 
   Future<void> reject(EnrollmentRequest r) =>
@@ -1043,7 +1191,7 @@ class TargetController extends ChangeNotifier {
     String pathRaw,
     String name,
   ) => run('Issuing zone certificate', () async {
-    if (user.enterpriseCaRole != 'root' || !isAdminMachine) {
+    if (!canIssueZones) {
       throw StateError(
         'Only the root CA admin machine issues zone certificates.',
       );
@@ -1054,12 +1202,13 @@ class TargetController extends ChangeNotifier {
         'Use lowercase letters, digits and -, with dots between levels.',
       );
     }
+    // Leaf-first like the FQHN: `game.fin` is a sub-zone of `fin`.
     if (path.length > 1 &&
         !target.enterpriseZones.any(
-          (z) => z.pathKey == path.sublist(0, path.length - 1).join('.'),
+          (z) => z.pathKey == path.sublist(1).join('.'),
         )) {
       throw StateError(
-        'Add the parent zone ${path.sublist(0, path.length - 1).join('.')} first.',
+        'Add the parent zone ${path.sublist(1).join('.')} first.',
       );
     }
     await target.createZoneAuthority(

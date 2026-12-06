@@ -210,6 +210,15 @@ jobs:
           flutter analyze
           flutter test
 
+      # Target SDK unit tests (Enterprise V1 models, zones, entity naming, roles).
+      # Live e2e tests in it skip themselves without IDR_E2E_* / IDR_DP_LIB.
+      - name: Target SDK tests
+        working-directory: applications/apps/sdks/idr_target
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter test
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         working-directory: applications/apps/idr_target_app

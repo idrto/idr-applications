@@ -270,6 +270,7 @@ class TomlWriter {
     for (final s in services) {
       buf
         ..writeln('[[services]]')
+        ..writeln('id = "${_esc(s.id)}"')
         ..writeln('name = "${_esc(s.name)}"')
         ..writeln('type = "${_esc(s.type)}"')
         ..writeln('enabled = ${s.enabled}');

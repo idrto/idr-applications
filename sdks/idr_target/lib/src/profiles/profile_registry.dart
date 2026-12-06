@@ -319,7 +319,9 @@ class ProfileRegistry {
           orgSlug: orgSlug,
           tenantId: tenantId,
         );
-        final key = next.accountKey;
+        // The role (plan/org) is unknown at sign-in: without it every profile
+        // of one account would look like a duplicate.
+        final key = next.plan == null ? null : next.accountKey;
         if (key != null && others.any((o) => o.accountKey == key)) {
           throw const ProfileException('account_exists', 'Another profile already uses this account and role.');
         }

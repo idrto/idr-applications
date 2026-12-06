@@ -1,5 +1,6 @@
 import 'package:idr_client/idr_client.dart';
 import 'package:idr_dp_ffi/idr_dp_ffi.dart' show canonicalFqhn;
+import 'package:idr_session/idr_session.dart' show TargetFqhn;
 
 import '../config.dart';
 import '../errors.dart';
@@ -131,15 +132,11 @@ class ConnectionManager {
   }
 }
 
-/// `{host}--{entity}` → `{host}--{entity}.idr.to`. Already-suffixed and dotted DNS unchanged.
-/// The DNS-safe form (`laptop--me-40x-2ecom.idr.to`) is decoded in Rust.
+/// The canonical DNS-safe Target name (`laptop--me@x.com` →
+/// `laptop--me-40x-2ecom.idr.to`), computed in Rust when the native library
+/// is loaded and by the identical Dart port otherwise.
 String canonicalPresenceFqhn(String fqhn) {
   final rust = canonicalFqhn(fqhn);
   if (rust != null) return rust;
-  var s = fqhn.trim().toLowerCase();
-  if (s.endsWith('.')) s = s.substring(0, s.length - 1);
-  if (s.contains('--') && !s.endsWith('.idr.to')) {
-    return '$s.idr.to';
-  }
-  return s;
+  return TargetFqhn.tryCanonical(fqhn) ?? fqhn.trim().toLowerCase();
 }

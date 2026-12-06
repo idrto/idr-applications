@@ -173,11 +173,14 @@ class EnrollmentManager {
     Map<String, dynamic>? issuerPrivateJwk,
     String? payingPartyId,
     String? zone,
+    SourceTargetAccess? access,
   }) async {
     final asked = zone?.trim().toLowerCase();
     if (asked != null &&
         asked.isNotEmpty &&
-        await _identity.loadZoneCa(asked) == null) {
+        await _zoneCaFor(asked) == null &&
+        await _identity.loadAdminCa() == null &&
+        await _identity.loadDeviceCa() == null) {
       throw _noZoneKey(asked);
     }
     EnrollmentRequest? req = _findPending(enrollId);
@@ -194,21 +197,34 @@ class EnrollmentManager {
     if (req.isZoneKey) return _approveZoneKey(session, req);
 
     final admin = await _identity.loadAdminCa();
-    var ski = issuerSki ?? admin?['issuerSki'] as String?;
+    // Enterprise (V1): the device CA (R1/R2) signs, never the root itself.
+    final deviceCa = issuerSki == null ? await _deviceCa(session) : null;
+    var ski = issuerSki ??
+        deviceCa?['ski'] as String? ??
+        admin?['issuerSki'] as String?;
     var priv = issuerPrivateJwk ??
-        (admin?['privateJwk'] is Map
-            ? Map<String, dynamic>.from(admin!['privateJwk'] as Map)
-            : null);
-    // Under a zone: the zone CA signs, and the chain runs leaf → zone → root.
-    // A request made into a zone is signed under that zone.
-    String? issuerChainPem;
+        (deviceCa != null
+            ? Map<String, dynamic>.from(deviceCa['privateJwk'] as Map)
+            : admin?['privateJwk'] is Map
+                ? Map<String, dynamic>.from(admin!['privateJwk'] as Map)
+                : null);
+    var package =
+        deviceCa != null ? 'enterprise' : admin?['package'] as String?;
+    // Under a zone: the zone CA (this zone's, else the nearest parent zone's
+    // held here) signs, and the chain runs leaf → zone → … → root. The
+    // device CA signs only when no zone key is held here (owner fallback).
+    String? issuerChainPem = deviceCa?['chainPem'] as String?;
     final zoneKey = (zone ?? req.zone)?.trim().toLowerCase();
     if (zoneKey != null && zoneKey.isNotEmpty) {
-      final zoneCa = await _identity.loadZoneCa(zoneKey);
-      if (zoneCa == null) throw _noZoneKey(zoneKey);
-      ski = zoneCa['ski'] as String?;
-      priv = Map<String, dynamic>.from(zoneCa['privateJwk'] as Map);
-      issuerChainPem = zoneCa['chainPem'] as String?;
+      final zoneCa = await _zoneCaFor(zoneKey);
+      if (zoneCa != null) {
+        ski = zoneCa['ski'] as String?;
+        priv = Map<String, dynamic>.from(zoneCa['privateJwk'] as Map);
+        issuerChainPem = zoneCa['chainPem'] as String?;
+        package = 'enterprise';
+      } else if (admin == null && deviceCa == null) {
+        throw _noZoneKey(zoneKey);
+      }
     }
     if (ski == null || ski.isEmpty || priv == null) {
       throw const IdrTargetException(
@@ -240,16 +256,30 @@ class EnrollmentManager {
       chain = signed.chainPem;
     }
 
+    // Signed here: the CA private key never leaves this machine; billing
+    // only verifies the signature against the issuer's public key.
+    final subjectSki = req.subjectSki;
+    final publicJwk = req.publicJwk;
+    if (credential == null && (subjectSki == null || publicJwk == null)) {
+      throw const IdrTargetException(
+        code: IdrTargetErrorCode.configMissing,
+        message: 'Enrollment request has no key to sign.',
+      );
+    }
     final cred = credential ??
-        <String, dynamic>{
-          'version': 1,
-          'kind': kind == CertSignKind.intermediate ? 'intermediate' : 'machine',
-          'entityId': req.entityId ?? entityId,
-          'ski': req.subjectSki ?? 'pending',
-          if (req.publicJwk != null) 'publicJwk': req.publicJwk,
-          if (req.verifiedFqhn != null) 'host': req.verifiedFqhn,
-          if (zoneKey != null && zoneKey.isNotEmpty) 'zone': zoneKey,
-        };
+        _signedCredential(
+          crypto: _requireCrypto(),
+          issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(priv),
+          kind: 'machine',
+          entityId: req.entityId ?? entityId,
+          ski: subjectSki!,
+          publicJwk: Map<String, dynamic>.from(publicJwk!),
+          issuerSki: ski,
+          package: package,
+          permissions: const [],
+          zone: (zoneKey != null && zoneKey.isNotEmpty) ? zoneKey : null,
+          host: req.verifiedFqhn,
+        );
 
     await _enroll.approve(
       session: session,
@@ -258,8 +288,8 @@ class EnrollmentManager {
       chainPem: chain,
       credential: cred,
       issuerSki: ski,
-      issuerPrivateJwk: priv,
       payingPartyId: payingPartyId,
+      access: access,
     );
     pending = pending.where((r) => r.id != enrollId).toList();
   }
@@ -281,25 +311,27 @@ class EnrollmentManager {
         message: 'This zone key request is incomplete; ask for a new one.',
       );
     }
-    final root = await _requireEnterpriseRoot();
+    final signer = await _zoneSigner(session, zone);
     final crypto = _requireCrypto();
     final certPem = crypto.signIntermediateCa(
       childPublicJwk: publicJwk,
       childCommonName: ski,
-      parentPrivateJwk: root.privateJwk,
-      parentCommonName: root.root['commonName'] as String? ?? root.ski,
+      parentPrivateJwk: signer.privateJwk,
+      parentCommonName: signer.ski,
+      pathLen: _zonePathLen(zone),
     );
     final record = (await _enroll.listDelegates(session: session))
         .where((z) => z['zone'] == zone)
         .firstOrNull?['credential'];
+    final entityId = req.entityId ?? signer.entityId;
     final credential = _signedCredential(
       crypto: crypto,
-      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(root.privateJwk),
+      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(signer.privateJwk),
       kind: 'zone_authority',
-      entityId: root.entityId,
+      entityId: entityId,
       ski: ski,
       publicJwk: publicJwk,
-      issuerSki: root.ski,
+      issuerSki: signer.ski,
       package: 'enterprise',
       permissions: record is Map
           ? [
@@ -307,16 +339,16 @@ class EnrollmentManager {
                   .cast<Map>())
                 Map<String, dynamic>.from(p),
             ]
-          : _zonePermissions(root.entityId, zone),
+          : _zonePermissions(entityId, zone),
       zone: zone,
     );
     await _enroll.approve(
       session: session,
       enrollId: req.id,
       leafPem: certPem,
-      chainPem: '${certPem.trim()}\n${root.certPem.trim()}\n',
+      chainPem: '${certPem.trim()}\n${signer.chainPem.trim()}\n',
       credential: credential,
-      issuerSki: root.ski,
+      issuerSki: signer.ski,
     );
     pending = pending.where((r) => r.id != req.id).toList();
   }
@@ -328,8 +360,11 @@ class EnrollmentManager {
     required IdrAuthSession session,
     required String entityId,
     required String zone,
+    bool renew = false,
   }) async {
     final key = zone.trim().toLowerCase();
+    // renew: billing says the key here was signed for a revoked zone record.
+    if (renew) await _identity.deleteZoneCa(key);
     if (await _identity.loadZoneCa(key) != null) return 'approved';
     if ((await _identity.loadZoneKeyRequests()).containsKey(key)) {
       final status = await pullZoneKey(key);
@@ -417,13 +452,8 @@ class EnrollmentManager {
     final existing = await _identity.loadZoneCa(key);
     if (existing != null) return _zoneAuthority(key, existing);
 
-    final (
-      :root,
-      ski: rootSki,
-      certPem: rootCertPem,
-      :entityId,
-      privateJwk: rootPrivateJwk,
-    ) = await _requireEnterpriseRoot();
+    final signer = await _zoneSigner(session, key);
+    final entityId = signer.entityId;
 
     final crypto = _requireCrypto();
     final zoneKeys = crypto.generateEd25519();
@@ -431,17 +461,18 @@ class EnrollmentManager {
     final zoneCertPem = crypto.signIntermediateCa(
       childPublicJwk: zoneKeys.publicJwk,
       childCommonName: zoneSki,
-      parentPrivateJwk: rootPrivateJwk,
-      parentCommonName: root['commonName'] as String? ?? rootSki,
+      parentPrivateJwk: signer.privateJwk,
+      parentCommonName: signer.ski,
+      pathLen: _zonePathLen(key),
     );
     final credential = _signedCredential(
       crypto: crypto,
-      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(rootPrivateJwk),
+      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(signer.privateJwk),
       kind: 'zone_authority',
       entityId: entityId,
       ski: zoneSki,
       publicJwk: zoneKeys.publicJwk,
-      issuerSki: rootSki,
+      issuerSki: signer.ski,
       package: 'enterprise',
       permissions: _zonePermissions(entityId, key),
       zone: key,
@@ -449,7 +480,7 @@ class EnrollmentManager {
 
     final issued = await _enroll.issueDelegate(
       session: session,
-      issuerSki: rootSki,
+      issuerSki: signer.ski,
       credential: credential,
       zone: key,
       zoneCertPem: zoneCertPem,
@@ -461,13 +492,158 @@ class EnrollmentManager {
         publicJwk: zoneKeys.publicJwk,
       ),
       'certPem': zoneCertPem,
-      'chainPem': '${zoneCertPem.trim()}\n${rootCertPem.trim()}\n',
+      'chainPem': '${zoneCertPem.trim()}\n${signer.chainPem.trim()}\n',
       'deviceId': issued['deviceId'],
       'issuedAt': DateTime.now().toUtc().toIso8601String(),
     };
     await _identity.saveZoneCa(key, entry);
     idrLog('zone authority issued: zone=$key ski=$zoneSki');
     return _zoneAuthority(key, entry);
+  }
+
+  /// V1 path lengths: a top-level zone CA may sign one sub-zone level (1);
+  /// a sub-zone CA signs only machines (0).
+  static int _zonePathLen(String zone) => zone.contains('.') ? 0 : 1;
+
+  /// Who signs [zone]'s CA here: the nearest ancestor zone CA held here when
+  /// it can sign sub-zones (V1: parent-signed sub-zones), else this machine's
+  /// device CA (owner). A zone CA issued before V1 (path length 0, chain
+  /// zone + root) cannot sign CAs, so it is skipped.
+  Future<
+      ({
+        String ski,
+        Map<String, dynamic> privateJwk,
+        String chainPem,
+        String entityId,
+      })> _zoneSigner(IdrAuthSession session, String zone) async {
+    // Only a top-level zone CA can sign CAs (path length 1): the last label.
+    final top = zone.contains('.') ? zone.substring(zone.lastIndexOf('.') + 1) : null;
+    final parent = top == null ? null : await _identity.loadZoneCa(top);
+    final parentChain = parent?['chainPem'] as String? ?? '';
+    if (parent != null &&
+        'BEGIN CERTIFICATE'.allMatches(parentChain).length >= 3) {
+      final device = await _identity.loadDeviceCa();
+      final root = await _identity.loadAdminCa();
+      return (
+        ski: parent['ski'] as String,
+        privateJwk: Map<String, dynamic>.from(parent['privateJwk'] as Map),
+        chainPem: parentChain,
+        entityId: device?['entityId'] as String? ??
+            root?['entityId'] as String? ??
+            parent['entityId'] as String? ??
+            '',
+      );
+    }
+    final device = await _deviceCa(session);
+    if (device == null) {
+      // A personal root: say so (configInvalid), not "no CA".
+      if (await _identity.loadAdminCa() != null) await _requireEnterpriseRoot();
+      throw const IdrTargetException(
+        code: IdrTargetErrorCode.configMissing,
+        message: 'This machine has no device CA or parent zone key to sign '
+            'this zone. Set it up as the root admin first.',
+      );
+    }
+    return (
+      ski: device['ski'] as String,
+      privateJwk: Map<String, dynamic>.from(device['privateJwk'] as Map),
+      chainPem: device['chainPem'] as String,
+      entityId: device['entityId'] as String,
+    );
+  }
+
+  /// Private JWK of a CA held here (root, device CA or a zone CA) by SKI.
+  Future<Map<String, dynamic>?> _heldCa(String ski) async {
+    final root = await _identity.loadAdminCa();
+    final device = await _identity.loadDeviceCa();
+    for (final ca in [
+      if (root != null) {'ski': root['issuerSki'], 'privateJwk': root['privateJwk']},
+      if (device != null) device,
+      ...(await _identity.loadZoneCas()).values,
+    ]) {
+      if (ca['ski'] == ski && ca['privateJwk'] is Map) {
+        return Map<String, dynamic>.from(ca['privateJwk'] as Map);
+      }
+    }
+    return null;
+  }
+
+  /// This enterprise admin machine's device CA (V1 R1): made on first use
+  /// from the root CA held here. Null for personal roots (they keep signing
+  /// directly) and machines holding neither.
+  Future<Map<String, dynamic>?> _deviceCa(IdrAuthSession session) async {
+    final have = await _identity.loadDeviceCa();
+    if (have != null) return have;
+    final root = await _identity.loadAdminCa();
+    if (root == null ||
+        root['package'] != 'enterprise' ||
+        root['privateJwk'] is! Map) {
+      return null;
+    }
+    final r = await _requireEnterpriseRoot();
+    return issueDeviceCa(
+      session: session,
+      rootSki: r.ski,
+      rootPrivateJwk: r.privateJwk,
+      rootCertPem: r.certPem,
+      entityId: r.entityId,
+    );
+  }
+
+  /// Sign and register a device CA (path length 2) for this machine with
+  /// the given root key, and keep only the device CA here. R1 on the root
+  /// admin machine; R2 on another admin machine that imported the root
+  /// from a backup just for this ([rootPrivateJwk] is not stored).
+  Future<Map<String, dynamic>> issueDeviceCa({
+    required IdrAuthSession session,
+    required String rootSki,
+    required Map<String, dynamic> rootPrivateJwk,
+    required String rootCertPem,
+    required String entityId,
+  }) async {
+    final crypto = _requireCrypto();
+    final keys = crypto.generateEd25519();
+    final ski = crypto.ski(keys.publicB64url);
+    final certPem = crypto.signIntermediateCa(
+      childPublicJwk: keys.publicJwk,
+      childCommonName: ski,
+      parentPrivateJwk: rootPrivateJwk,
+      parentCommonName: rootSki,
+      pathLen: 2,
+    );
+    final credential = _signedCredential(
+      crypto: crypto,
+      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(rootPrivateJwk),
+      kind: 'interim_admin',
+      entityId: entityId,
+      ski: ski,
+      publicJwk: keys.publicJwk,
+      issuerSki: rootSki,
+      package: 'enterprise',
+      permissions: _kickstartPermissions(entityId, 'enterprise'),
+    );
+    final issued = await _enroll.issueDelegate(
+      session: session,
+      kind: 'interim_admin',
+      issuerSki: rootSki,
+      credential: credential,
+      zoneCertPem: certPem,
+    );
+    final entry = <String, dynamic>{
+      'ski': ski,
+      'privateJwk': ed25519PrivateJwk(
+        privatePem: keys.privatePem,
+        publicJwk: keys.publicJwk,
+      ),
+      'certPem': certPem,
+      'chainPem': '${certPem.trim()}\n${rootCertPem.trim()}\n',
+      'deviceId': issued['deviceId'],
+      'entityId': entityId,
+      'issuedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    await _identity.saveDeviceCa(entry);
+    idrLog('device CA issued: ski=$ski');
+    return entry;
   }
 
   /// The enterprise root CA held on this machine (zones are issued and
@@ -523,7 +699,6 @@ class EnrollmentManager {
   }) async {
     final key = zone.trim().toLowerCase();
     final allowed = normalizeServices(services);
-    final root = await _requireEnterpriseRoot();
 
     final current = (await _enroll.listDelegates(session: session))
         .where((z) => z['zone'] == key)
@@ -535,12 +710,14 @@ class EnrollmentManager {
         message: 'Zone $key has no certificate on billing. Issue it first.',
       );
     }
-    if (cred['issuerSki'] != root.ski) {
+    final issuer = await _heldCa(cred['issuerSki'] as String? ?? '');
+    if (issuer == null) {
       throw IdrTargetException(
         code: IdrTargetErrorCode.configInvalid,
-        message: 'Zone $key was issued by another root CA than this machine\'s.',
+        message: 'Zone $key was issued by a CA this machine does not hold.',
       );
     }
+    final entityId = cred['entityId'] as String;
 
     final permissions = <Map<String, dynamic>>[
       for (final p in (cred['permissions'] as List? ?? const []).cast<Map>())
@@ -550,7 +727,7 @@ class EnrollmentManager {
       permissions.add({
         'action': 'acl.service',
         'scope': {
-          'entity': root.entityId,
+          'entity': entityId,
           'service': allowed,
           'transport': ['relay', 'webrtc'],
         },
@@ -561,12 +738,12 @@ class EnrollmentManager {
     final crypto = _requireCrypto();
     final signed = _signedCredential(
       crypto: crypto,
-      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(root.privateJwk),
+      issuerPrivatePem: ed25519Pkcs8PemFromPrivateJwk(issuer),
       kind: cred['kind'] as String,
-      entityId: cred['entityId'] as String,
+      entityId: entityId,
       ski: cred['ski'] as String,
       publicJwk: Map<String, dynamic>.from(cred['publicJwk'] as Map),
-      issuerSki: root.ski,
+      issuerSki: cred['issuerSki'] as String,
       package: cred['package'] as String? ?? 'enterprise',
       permissions: permissions,
       zone: cred['zone'] as String?,
@@ -782,6 +959,18 @@ class EnrollmentManager {
             'machine issues zones; a zone admin gets its key at setup.',
       );
 
+  /// The zone CA held here that may sign in [zone]: its own, else the
+  /// nearest parent zone's (`game.fin` → `fin`; a parent signs below it).
+  Future<Map<String, dynamic>?> _zoneCaFor(String zone) async {
+    for (String? z = zone; z != null && z.isNotEmpty;) {
+      final ca = await _identity.loadZoneCa(z);
+      if (ca != null) return ca;
+      final dot = z.indexOf('.');
+      z = dot < 0 ? null : z.substring(dot + 1);
+    }
+    return null;
+  }
+
   EnrollmentRequest? _findPending(String enrollId) {
     for (final r in pending) {
       if (r.id == enrollId) return r;
@@ -935,7 +1124,7 @@ class EnrollmentManager {
     required String ski,
     required Map<String, dynamic> publicJwk,
     required String issuerSki,
-    required String package,
+    required String? package,
     required List<Map<String, dynamic>> permissions,
     String? zone,
     String? host,
@@ -953,7 +1142,7 @@ class EnrollmentManager {
       'issuerSki': issuerSki,
       'notBefore': now.toIso8601String(),
       'notAfter': now.add(const Duration(days: 365)).toIso8601String(),
-      'package': package,
+      if (package != null) 'package': package,
     };
     final payload = utf8.encode(jsonEncode(unsigned));
     final header =

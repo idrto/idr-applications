@@ -232,6 +232,25 @@ class IdrSource {
     }
   }
 
+  /// An enroll request still waiting for the admin (from an earlier run):
+  /// this Source's `host` and the `target` it asked (empty when unknown).
+  Future<({String host, String target})?> pendingEnrollment() =>
+      _identity.pendingEnrollment();
+
+  /// Pick up an approval that arrived while this machine was away: one check
+  /// with billing. Returns the Source locator once approved, null while still
+  /// pending (or offline). Throws `ENROLLMENT_REJECTED` when refused.
+  Future<String?> checkPendingEnrollment() async {
+    final pending = await _identity.pendingEnrollment();
+    if (pending == null) return null;
+    final host = await _identity.checkPendingEnrollment();
+    if (host != null && pending.target.isNotEmpty) {
+      await _prefs?.setLastFqhn(pending.target);
+      _publish(fqhn: pending.target, clearAttention: true);
+    }
+    return host;
+  }
+
   /// Approved Source device locator, or null if not enrolled yet.
   Future<String?> enrolledSourceHost() async =>
       await _identity.approvedIdentityJson() == null

@@ -23,15 +23,18 @@ import 'ui/index.dart'; // Theme used
 const _appVersion = '1.0.0+1';
 
 Future<void> main(List<String> args) async {
-  WidgetsFlutterBinding.ensureInitialized();
-  IdrFlavor.init(args);
-  try {
-    await TelemetryFlutter.init(service: 'idr_target_app', serviceVersion: _appVersion);
-  } on Object {
-    // Logging never stops the app.
-  }
-  // Uncaught errors become crash records (docs/observability/04 §3).
-  runGuarded(() => runApp(const TargetApp()));
+  // Uncaught errors become crash records (docs/observability/04 §3). The
+  // binding must be initialized in the same zone as runApp (Flutter's zone check).
+  runGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    IdrFlavor.init(args);
+    try {
+      await TelemetryFlutter.init(service: 'idr_target_app', serviceVersion: _appVersion);
+    } on Object {
+      // Logging never stops the app.
+    }
+    runApp(const TargetApp());
+  });
 }
 
 class TargetApp extends StatefulWidget {

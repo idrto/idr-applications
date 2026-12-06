@@ -68,6 +68,7 @@ class _KickstartCrypto implements IdrCrypto {
     required String childCommonName,
     required Map<String, dynamic> parentPrivateJwk,
     required String parentCommonName,
+    int pathLen = 0,
   }) =>
       throw UnimplementedError();
 

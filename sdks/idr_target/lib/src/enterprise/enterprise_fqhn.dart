@@ -1,3 +1,5 @@
+import 'package:idr_session/idr_session.dart' show TargetFqhn;
+
 /// Enterprise FQHN helpers.
 ///
 /// Pattern: `{host}[.{zone...}]--{brand}.idr.to`
@@ -5,7 +7,7 @@
 /// Examples (brand LG):
 /// - `laptop--lg.idr.to`           — host at org root
 /// - `laptop.fin--lg.idr.to`       — host under finance dept
-/// - `db1.fin.apac--lg.idr.to`     — nested sub-dept
+/// - `db1.apac.fin--lg.idr.to`     — nested sub-dept (apac under fin)
 class EnterpriseFqhn {
   EnterpriseFqhn._();
 
@@ -18,7 +20,7 @@ class EnterpriseFqhn {
     return slug.isEmpty ? 'org' : slug;
   }
 
-  /// Left-hand name before `--{brand}`: `laptop` or `laptop.fin.apac`.
+  /// Left-hand name before `--{brand}`: `laptop` or `laptop.apac.fin`.
   static String leftHand({
     required String hostLabel,
     List<String> zonePath = const [],
@@ -40,10 +42,11 @@ class EnterpriseFqhn {
   }) {
     final left = leftHand(hostLabel: hostLabel, zonePath: zonePath);
     final brand = brandDnsId(brandName);
-    return '$left--$brand.idr.to';
+    // The canonical DNS-safe name, same as the agent, Relay and billing.
+    return TargetFqhn.tryCanonical('$left--$brand') ?? '$left--$brand.idr.to';
   }
 
-  /// Parse zone labels from dotted input (`fin` or `fin.apac`).
+  /// Parse zone labels from dotted input (`fin` or `apac.fin`, leaf-first).
   static List<String> parseZonePath(String raw) {
     return raw
         .trim()
@@ -54,14 +57,14 @@ class EnterpriseFqhn {
         .toList();
   }
 
+  /// DNS label without `--` (the FQHN host/entity separator; billing refuses it).
   static bool isValidZoneLabel(String label) {
-    return RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label);
+    return RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label) &&
+        !label.contains('--');
   }
 
-  static bool isValidHostLabel(String label) {
-    return RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label) &&
-        !label.contains('.');
-  }
+  static bool isValidHostLabel(String label) =>
+      isValidZoneLabel(label) && !label.contains('.');
 }
 
 /// Where this admin sits in the enterprise hierarchy.

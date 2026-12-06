@@ -35,6 +35,7 @@ class IdrDashboard extends StatelessWidget {
     this.navSubtitle,
     this.navIcon,
     this.navDot,
+    this.navLogo,
     this.navWidth = 192,
     this.userInitial,
     this.userLabel,
@@ -49,6 +50,7 @@ class IdrDashboard extends StatelessWidget {
   final String? navSubtitle;
   final IconData? navIcon;
   final Color? navDot;
+  final Widget? navLogo;
   final List<IdrDashGroup> nav;
   final String section;
   final ValueChanged<String> onSection;
@@ -84,6 +86,7 @@ class IdrDashboard extends StatelessWidget {
                   subtitle: navSubtitle,
                   icon: navIcon,
                   dot: navDot,
+                  logo: navLogo,
                   width: navWidth,
                   footer: footer,
                   children: [

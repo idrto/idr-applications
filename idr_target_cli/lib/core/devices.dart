@@ -68,15 +68,16 @@ Future<void> requireApprover(IdrTarget target, IdrBusinessPlan plan) async {
 }
 
 /// Entity whose requests this machine reviews: its own registration's, the
-/// zone's org, or the signed-in email.
+/// zone's org, or this account's entity (Enterprise org slug, else email).
 Future<String> approverEntity(IdrTarget target) async =>
     (target.registration?.entityId ??
             (await loadZoneContext())?.entityId ??
-            target.session!.email)
+            target.entityId!)
         .trim()
         .toLowerCase();
 
-/// Register this machine as a Target under the signed-in email entity.
+/// Register this machine as a Target under this account's entity
+/// (Enterprise: the org slug; Personal / Provider: the sign-in email).
 ///
 /// [approveHere]: this machine can approve its own enrollment (admin
 /// machines, or modes without an admin machine).

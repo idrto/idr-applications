@@ -14,8 +14,9 @@ class EnrollCommand extends Command<int> {
       )
       ..addOption(
         'org',
-        help: 'Billing organization to enroll into (its slug). Binds this '
-            'sign-in to that org first; you must be a member.',
+        help: 'Optional: bind this sign-in to your organization (its slug) '
+            'first. Not needed for an Enterprise Target: the request goes to '
+            "the Target's organization from its name, no membership needed.",
       )
       ..addOption(
         'zone',

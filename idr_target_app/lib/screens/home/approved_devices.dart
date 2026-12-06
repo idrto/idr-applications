@@ -51,6 +51,8 @@ IconData kindIcon(Object? kind) => switch (kind) {
 
 /// `laptop--acme.idr.to` (or `laptop.acme…`) → `laptop`.
 String shortDeviceName(String name) {
+  final host = TargetFqhn.parts(name)?.host;
+  if (host != null) return host.split('.').first;
   final dashes = name.indexOf('--');
   if (dashes > 0) return name.substring(0, dashes);
   final dot = name.indexOf('.');

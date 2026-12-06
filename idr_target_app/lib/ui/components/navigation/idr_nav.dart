@@ -134,10 +134,14 @@ class IdrSideNav extends StatelessWidget {
     this.width = 176,
     this.icon,
     this.dot,
+    this.logo,
   });
 
   final String title;
   final String? subtitle;
+
+  /// Shown left of [title] and [subtitle] (replaces [icon]), e.g. the app mark.
+  final Widget? logo;
 
   /// Shown before [title], e.g. the device.
   final IconData? icon;
@@ -168,7 +172,29 @@ class IdrSideNav extends StatelessWidget {
               ),
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Column(
+                child: logo != null
+                    ? Row(
+                        children: [
+                          logo!,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: IdrText.display(size: 14)),
+                                if (subtitle != null)
+                                  Text(
+                                    subtitle!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: IdrText.body(size: 12, color: IdrColors.zinc500),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../auth/auth.dart';
 import '../errors.dart';
+import 'enrollment_models.dart';
 
 /// Better Auth DP enroll CSR inbox on the control plane.
 class EnrollClient {
@@ -145,9 +146,10 @@ class EnrollClient {
     required String chainPem,
     Map<String, dynamic>? credential,
     String? issuerSki,
-    Map<String, dynamic>? issuerPrivateJwk,
     String? payingPartyId,
+    SourceTargetAccess? access,
   }) async {
+    // No private key is ever sent: the credential is signed by the caller.
     final res = await _http.post(
       Uri.parse('$_base/api/auth/delegate-permissions/enroll-approve'),
       headers: _headers(session, jsonBody: true),
@@ -157,8 +159,8 @@ class EnrollClient {
         'chainPem': chainPem,
         if (credential != null) 'credential': credential,
         if (issuerSki != null) 'issuerSki': issuerSki,
-        if (issuerPrivateJwk != null) 'issuerPrivateJwk': issuerPrivateJwk,
         if (payingPartyId != null) 'payingPartyId': payingPartyId,
+        if (access != null) 'access': access.toJson(),
       }),
     );
     if (res.body.contains('device_seat_limit')) {
@@ -171,6 +173,72 @@ class EnrollClient {
     }
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
+
+  /// Change which Targets an approved Source reaches (no re-issue).
+  Future<void> setSourceAccess({
+    required IdrAuthSession session,
+    required String source,
+    required SourceTargetAccess access,
+  }) =>
+      _postJson(session, 'source-access', {
+        'source': source,
+        'access': access.toJson(),
+      });
+
+  /// A Target's service policy and the Sources it applies to.
+  Future<
+      ({
+        TargetServicePolicy policy,
+        Map<String, String> catalog,
+        List<TargetServiceSource> sources
+      })> targetServices({
+    required IdrAuthSession session,
+    required String target,
+  }) async {
+    final res = await _http.get(
+      Uri.parse('$_base/api/auth/delegate-permissions/target-services')
+          .replace(queryParameters: {'target': target}),
+      headers: _headers(session),
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw StateError(httpFailure('target-services', res.statusCode, res.body));
+    }
+    final j = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = j['sources'] as List? ?? const [];
+    return (
+      policy: TargetServicePolicy.fromJson(j['policy']),
+      catalog: {
+        for (final e in ((j['catalog'] as Map?) ?? const {}).entries)
+          e.key.toString(): e.value.toString(),
+      },
+      sources: [
+        for (final s in list)
+          TargetServiceSource.fromJson(Map<String, dynamic>.from(s as Map)),
+      ],
+    );
+  }
+
+  Future<void> setTargetServices({
+    required IdrAuthSession session,
+    required String target,
+    required TargetServicePolicy policy,
+    Map<String, String>? catalog,
+  }) =>
+      _postJson(session, 'target-services', {
+        'target': target,
+        'policy': {...policy.toJson(), if (catalog != null) 'catalog': catalog},
+      });
+
+  /// The Target reports its services ({id: name}) so policies can name IDs.
+  Future<void> setTargetServiceCatalog({
+    required IdrAuthSession session,
+    required String target,
+    required Map<String, String> catalog,
+  }) =>
+      _postJson(session, 'target-services', {
+        'target': target,
+        'catalog': catalog,
+      });
 
   Future<Map<String, dynamic>> reject({
     required IdrAuthSession session,
@@ -195,17 +263,18 @@ class EnrollClient {
     required IdrAuthSession session,
     required String issuerSki,
     required Map<String, dynamic> credential,
-    required String zone,
+    String? zone,
     required String zoneCertPem,
+    String kind = 'zone_authority',
   }) async {
     final res = await _http.post(
       Uri.parse('$_base/api/auth/delegate-permissions/issue-delegate'),
       headers: _headers(session, jsonBody: true),
       body: jsonEncode({
-        'kind': 'zone_authority',
+        'kind': kind,
         'issuerSki': issuerSki,
         'credential': credential,
-        'zone': zone,
+        if (zone != null) 'zone': zone,
         'zoneCertPem': zoneCertPem,
       }),
     );

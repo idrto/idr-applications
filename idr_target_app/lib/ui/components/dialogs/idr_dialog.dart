@@ -70,12 +70,16 @@ class IdrFormDialog extends StatelessWidget {
     required this.body,
     required this.actions,
     this.subtitle,
+    this.icon,
   });
 
   final String title;
   final String? subtitle;
   final List<Widget> body;
   final List<Widget> actions;
+
+  /// Blue tile left of the title and subtitle; a line then separates the body.
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) => Dialog(
@@ -90,6 +94,39 @@ class IdrFormDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (icon != null) ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(color: IdrColors.blue50, borderRadius: BorderRadius.circular(IdrRadius.lg)),
+                    child: Icon(icon, size: 20, color: IdrColors.accent),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: IdrText.display(size: 17)),
+                        if (subtitle != null) ...[
+                          const SizedBox(height: 2),
+                          Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close, size: 18, color: IdrColors.zinc500),
+                  ),
+                ],
+              ),
+              const Divider(height: 32, color: IdrColors.zinc200),
+            ] else
             Row(
               children: [
                 Expanded(child: Text(title, style: IdrText.display(size: 17))),
@@ -101,11 +138,13 @@ class IdrFormDialog extends StatelessWidget {
                 ),
               ],
             ),
-            if (subtitle != null) ...[
-              const SizedBox(height: 4),
-              Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
+            if (icon == null) ...[
+              if (subtitle != null) ...[
+                const SizedBox(height: 4),
+                Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
+              ],
+              const SizedBox(height: 14),
             ],
-            const SizedBox(height: 14),
             ...body,
             const Divider(height: 32, color: IdrColors.zinc200),
             Row(
