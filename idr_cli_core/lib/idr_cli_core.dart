@@ -636,6 +636,7 @@ class CliRunner extends CompletionCommandRunner<int> {
     Ui outer,
     List<String> flags,
   ) async {
+    String? shown;
     while (true) {
       ui = outer;
       final Menu menu;
@@ -647,9 +648,17 @@ class CliRunner extends CompletionCommandRunner<int> {
         return;
       }
       final crumbs = [...trail, menu.title];
-      ui.info('\n${styleBold.wrap(crumbs.join(' › '))}');
-      if (menu.header.isNotEmpty) ui.info(menu.header);
-      ui.hint('Use ↑/↓ to navigate and Enter to select.');
+      // Title and header only when they change: after an action that left
+      // the state as it was, the menu comes back without repeating them.
+      final view = '${crumbs.join(' › ')}\n${menu.header}';
+      if (view != shown) {
+        ui.info('\n${styleBold.wrap(crumbs.join(' › '))}');
+        if (menu.header.isNotEmpty) ui.info(menu.header);
+        if (shown == null) ui.hint('Use ↑/↓ to navigate and Enter to select.');
+        shown = view;
+      } else {
+        ui.info('');
+      }
       final pick = ui.choose(
         'What would you like to do?',
         menu.items,

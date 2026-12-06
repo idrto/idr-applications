@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:idr_source/idr_source.dart';
 
@@ -15,7 +16,9 @@ Future<int> runChatRepl(IdrSource source) async {
 
   while (true) {
     stdout.write('> ');
-    final line = stdin.readLineSync();
+    // Read in a helper isolate: a blocking read here would hold back the
+    // Ctrl+C handler (see withSource) until Enter is pressed.
+    final line = await Isolate.run(() => stdin.readLineSync());
     if (line == null) break;
     final text = line.trim();
     if (text.isEmpty) continue;

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:idr_cli_core/idr_cli_core.dart';
 import 'package:idr_source/idr_source.dart';
 
@@ -12,10 +15,31 @@ Future<T> withSource<T>(Future<T> Function(IdrSource source) body) async {
     config: IdrSourceConfig.forFlavor(IdrFlavor.current),
     prefs: createCliPrefs(),
   );
+  // While connected, Ctrl+C closes the native engine first: ending the
+  // process under its running threads crashes idr_c_api.dll. Only then, so
+  // line prompts before connecting keep the default Ctrl+C.
+  StreamSubscription<ProcessSignal>? ctrlC;
+  final watch = source.stateStream.listen((s) {
+    if (s.connected && ctrlC == null) {
+      ctrlC = ProcessSignal.sigint.watch().listen((_) async {
+        stdout.writeln();
+        await source.dispose().timeout(
+              const Duration(seconds: 3),
+              onTimeout: () {},
+            );
+        exit(130);
+      });
+    } else if (!s.connected) {
+      unawaited(ctrlC?.cancel());
+      ctrlC = null;
+    }
+  });
   try {
     await source.start();
     return await body(source);
   } finally {
+    await watch.cancel();
+    await ctrlC?.cancel();
     await source.dispose();
   }
 }
