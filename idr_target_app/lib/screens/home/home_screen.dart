@@ -258,25 +258,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _confirmSignOut(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: const Text(
-          'This stops the agent and forgets this machine\'s host registration and bound organization. '
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Sign out?',
+      message: 'This stops the agent and forgets this machine\'s host registration and bound organization. '
           'Registering again needs a new approval.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sign out'),
-          ),
-        ],
-      ),
+      action: 'Sign out',
+      destructive: true,
     );
     if (ok == true) await c.signOut();
   }

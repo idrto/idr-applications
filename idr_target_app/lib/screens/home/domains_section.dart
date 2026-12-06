@@ -113,24 +113,12 @@ class _DomainsSectionState extends State<DomainsSection> {
   }
 
   Future<void> _remove(CustomDomain d) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Remove ${d.domain}?'),
-        content: const Text(
-          'It stops routing to this Target within 5 minutes. Restart serving to drop its certificate request.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Remove ${d.domain}?',
+      message: 'It stops routing to this Target within 5 minutes. Restart serving to drop its certificate request.',
+      action: 'Remove',
+      destructive: true,
     );
     if (ok != true) return;
     await c.run('Removing domain', () => c.target.removeCustomDomain(d.domain));

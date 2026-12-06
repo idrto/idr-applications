@@ -453,11 +453,11 @@ class _ServicesSectionState extends State<ServicesSection> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text('Browser address for ${s.name}'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
+        builder: (ctx, setLocal) => IdrFormDialog(
+          title: 'Browser address for ${s.name}',
+          icon: Icons.language,
+          body: [
+            Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -499,17 +499,19 @@ class _ServicesSectionState extends State<ServicesSection> {
                 ),
               ],
             ),
-          ),
+          ],
           actions: [
-            TextButton(
+            IdrButton(
+              label: 'Cancel',
+              variant: IdrButtonVariant.ghost,
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
             ),
-            TextButton(
+            IdrButton(
+              label: 'Save',
+              variant: IdrButtonVariant.primary,
               onPressed: kind == 'host' && freeDomains.isEmpty
                   ? null
                   : () => Navigator.pop(ctx, true),
-              child: const Text('Save'),
             ),
           ],
         ),
@@ -530,24 +532,12 @@ class _ServicesSectionState extends State<ServicesSection> {
   }
 
   Future<void> _remove(BuildContext context, IdrServiceEntry s) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Remove ${s.name}?'),
-        content: const Text(
-          'Sources can no longer reach it through this machine.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Remove ${s.name}?',
+      message: 'Sources can no longer reach it through this machine.',
+      action: 'Remove',
+      destructive: true,
     );
     if (ok == true) await controller.removeService(s.name);
   }
@@ -555,12 +545,14 @@ class _ServicesSectionState extends State<ServicesSection> {
   Future<void> _add(BuildContext context) => showIdrDialog<void>(
     context: context,
     title: 'Add service',
+    icon: Icons.add_circle_outline,
     content: _AddServiceForm(controller: controller),
   );
 
   Future<void> _scan(BuildContext context) => showIdrDialog<void>(
     context: context,
     title: 'Scan this machine',
+    icon: Icons.radar,
     content: _ScanList(controller: controller),
   );
 }

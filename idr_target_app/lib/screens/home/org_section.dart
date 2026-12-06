@@ -295,6 +295,11 @@ class _ZonesTabState extends State<_ZonesTab> {
     final go = await showIdrDialog<bool>(
       context: context,
       title: 'Access policy for ${z.pathKey}',
+      icon: Icons.policy_outlined,
+      actions: (ctx) => [
+        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
+        IdrButton(label: 'Sign policy', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, true)),
+      ],
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -305,14 +310,6 @@ class _ZonesTabState extends State<_ZonesTab> {
               controller: allow,
               mono: true,
               hint: 'ollama, lmstudio',
-            ),
-          ),
-          const SizedBox(height: 16),
-          Builder(
-            builder: (ctx) => IdrButton(
-              label: 'Sign policy',
-              variant: IdrButtonVariant.primary,
-              onPressed: () => Navigator.of(ctx).pop(true),
             ),
           ),
         ],
@@ -335,6 +332,11 @@ class _ZonesTabState extends State<_ZonesTab> {
     final go = await showIdrDialog<bool>(
       context: context,
       title: 'Add someone to ${z.pathKey}',
+      icon: Icons.person_add_alt,
+      actions: (ctx) => [
+        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
+        IdrButton(label: 'Add', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, true)),
+      ],
       content: StatefulBuilder(
         builder: (ctx, setLocal) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -361,12 +363,6 @@ class _ZonesTabState extends State<_ZonesTab> {
                 onChanged: (v) => setLocal(() => role = v),
               ),
             ),
-            const SizedBox(height: 16),
-            IdrButton(
-              label: 'Add',
-              variant: IdrButtonVariant.primary,
-              onPressed: () => Navigator.of(ctx).pop(true),
-            ),
           ],
         ),
       ),
@@ -383,25 +379,13 @@ class _ZonesTabState extends State<_ZonesTab> {
   }
 
   Future<void> _revoke(EnterpriseZone z) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Revoke zone ${z.pathKey}?'),
-        content: const Text(
-          'Every member of this zone is denied from their next session. The zone key is deleted from this machine. '
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Revoke zone ${z.pathKey}?',
+      message: 'Every member of this zone is denied from their next session. The zone key is deleted from this machine. '
           'To bring the zone back you must issue a new certificate and each member must re-enroll.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Revoke'),
-          ),
-        ],
-      ),
+      action: 'Revoke',
+      destructive: true,
     );
     if (ok == true) {
       await c.revokeZone(z.pathKey);
@@ -626,6 +610,11 @@ class _MembersTabState extends State<_MembersTab> {
     final go = await showIdrDialog<bool>(
       context: context,
       title: 'Invite to organization',
+      icon: Icons.mail_outline,
+      actions: (ctx) => [
+        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
+        IdrButton(label: 'Send invitation', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, true)),
+      ],
       content: StatefulBuilder(
         builder: (ctx, setLocal) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -649,12 +638,6 @@ class _MembersTabState extends State<_MembersTab> {
                 ],
                 onChanged: (v) => setLocal(() => role = v),
               ),
-            ),
-            const SizedBox(height: 16),
-            IdrButton(
-              label: 'Send invitation',
-              variant: IdrButtonVariant.primary,
-              onPressed: () => Navigator.of(ctx).pop(true),
             ),
           ],
         ),
@@ -682,22 +665,12 @@ class _MembersTabState extends State<_MembersTab> {
   }
 
   Future<void> _remove(OrgMember m) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Remove ${m.email ?? m.name ?? m.id}?'),
-        content: const Text('They lose access to the organization.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Remove ${m.email ?? m.name ?? m.id}?',
+      message: 'They lose access to the organization.',
+      action: 'Remove',
+      destructive: true,
     );
     if (ok != true) return;
     await c.run(

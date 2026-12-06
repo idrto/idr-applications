@@ -122,12 +122,12 @@ class _ApprovedDevicesState extends State<ApprovedDevices> {
   Future<void> _revoke(Map<String, dynamic> d) async {
     final name = d['friendlyName'] ?? d['host'] ?? d['ski'];
     final retry = d['status'] == 'revoked';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(retry ? 'Release the seat of $name?' : 'Revoke $name?'),
-        content: Text(
-          [
+    final ok = await showIdrConfirm(
+      context,
+      title: retry ? 'Release the seat of $name?' : 'Revoke $name?',
+      destructive: true,
+      action: retry ? 'Release seat' : 'Revoke',
+      message: [
             if (!retry)
               'Its certificate is revoked and its seat is released, so you '
                   'can approve a replacement.',
@@ -138,18 +138,6 @@ class _ApprovedDevicesState extends State<ApprovedDevices> {
             if (_isThisMachine(d))
               'This is THIS machine: it stops accepting connections.',
           ].join('\n\n'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(retry ? 'Release seat' : 'Revoke'),
-          ),
-        ],
-      ),
     );
     if (ok != true) return;
     await c.revokeCredential('${d['ski']}', reason: 'replaced');

@@ -135,6 +135,12 @@ class _TransfersSectionState extends State<TransfersSection> {
     final what = await showIdrDialog<String>(
       context: context,
       title: 'Send to a Source',
+      icon: Icons.upload_outlined,
+      actions: (ctx) => [
+        IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(ctx)),
+        IdrButton(label: 'Choose files…', variant: IdrButtonVariant.secondary, onPressed: () => Navigator.pop(ctx, 'files')),
+        IdrButton(label: 'Choose folder…', variant: IdrButtonVariant.primary, onPressed: () => Navigator.pop(ctx, 'folder')),
+      ],
       content: StatefulBuilder(
         builder: (ctx, setLocal) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -157,25 +163,6 @@ class _TransfersSectionState extends State<TransfersSection> {
                 ],
                 onChanged: (v) => setLocal(() => ski = v),
               ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: IdrButton(
-                    label: 'Choose files…',
-                    onPressed: () => Navigator.of(ctx).pop('files'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: IdrButton(
-                    label: 'Choose folder…',
-                    variant: IdrButtonVariant.primary,
-                    onPressed: () => Navigator.of(ctx).pop('folder'),
-                  ),
-                ),
-              ],
             ),
           ],
         ),

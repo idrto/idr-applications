@@ -488,8 +488,10 @@ class _ReviewRequestDialogState extends State<ReviewRequestDialog> {
     return Dialog(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(IdrRadius.xl),
+        side: const BorderSide(color: IdrColors.zinc200),
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),

@@ -30,14 +30,20 @@ class _SwitchDialogState extends State<_SwitchDialog> {
   void _done(bool keep) => Navigator.pop(context, (keep: keep, thisProfile: _thisProfile, all: _all));
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text('Switch to ${widget.to}?'),
-        content: Column(
+  Widget build(BuildContext context) => IdrFormDialog(
+        title: 'Switch to ${widget.to}?',
+        icon: Icons.swap_horiz,
+        width: 420,
+        body: [
+          Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${widget.from} is connected. Keep its connection active in the background, or close it?'),
-            const SizedBox(height: 12),
+            Text(
+              '${widget.from} is connected. Keep its connection active in the background, or close it?',
+              style: IdrText.body(size: 13, color: IdrColors.zinc600, height: 1.5),
+            ),
+            const SizedBox(height: 8),
             CheckboxListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
@@ -56,10 +62,11 @@ class _SwitchDialogState extends State<_SwitchDialog> {
             ),
           ],
         ),
+        ],
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          TextButton(onPressed: () => _done(false), child: const Text('Close connection')),
-          FilledButton(autofocus: true, onPressed: () => _done(true), child: const Text('Keep active')),
+          IdrButton(label: 'Cancel', variant: IdrButtonVariant.ghost, onPressed: () => Navigator.pop(context)),
+          IdrButton(label: 'Close connection', variant: IdrButtonVariant.secondary, onPressed: () => _done(false)),
+          IdrButton(label: 'Keep active', variant: IdrButtonVariant.primary, onPressed: () => _done(true)),
         ],
       );
 }

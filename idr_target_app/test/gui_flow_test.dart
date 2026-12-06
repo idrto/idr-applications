@@ -486,7 +486,7 @@ void main() {
     await menu(1, 'Revoke');
     expect(find.textContaining('Connections already open may continue'), findsOneWidget);
     expect(find.textContaining('trial or plan dates do not change'), findsOneWidget);
-    await t.tap(find.widgetWithText(TextButton, 'Revoke'));
+    await t.tap(find.widgetWithText(IdrButton, 'Revoke'));
     await settle();
     expect(revoked, ['ski-desktop']);
     expect(changed, 1);
@@ -495,7 +495,7 @@ void main() {
 
     // The revoked device still holding a seat gets Release seat.
     await menu(2, 'Release seat');
-    await t.tap(find.widgetWithText(TextButton, 'Release seat'));
+    await t.tap(find.widgetWithText(IdrButton, 'Release seat'));
     await settle();
     expect(revoked, ['ski-desktop', 'ski-old']);
     expect(find.text('Source · No seat used'), findsNWidgets(2));

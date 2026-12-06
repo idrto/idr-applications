@@ -102,26 +102,33 @@ class _TargetAppState extends State<TargetApp> {
         ? _OnClose.stop
         : await showDialog<_OnClose>(
             context: ctx,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Close idr Target?'),
-              content: const Text(
-                'The Target agent is serving this machine. Keep it running in '
-                'the system tray, or stop it and exit?',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel'),
+            builder: (ctx) => IdrFormDialog(
+              title: 'Close idr Target?',
+              icon: Icons.power_settings_new,
+              width: 440,
+              body: [
+                Text(
+                  'The Target agent is serving this machine. Keep it running in '
+                  'the system tray, or stop it and exit?',
+                  style: IdrText.body(size: 13, color: IdrColors.zinc600, height: 1.5),
                 ),
-                TextButton(
+              ],
+              actions: [
+                IdrButton(
+                  label: 'Cancel',
+                  variant: IdrButtonVariant.ghost,
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+                IdrButton(
+                  label: 'Stop agent and exit',
+                  variant: Platform.isWindows ? IdrButtonVariant.secondary : IdrButtonVariant.primary,
                   onPressed: () => Navigator.pop(ctx, _OnClose.stop),
-                  child: const Text('Stop agent and exit'),
                 ),
                 if (Platform.isWindows)
-                  FilledButton(
-                    autofocus: true,
+                  IdrButton(
+                    label: 'Keep running in tray',
+                    variant: IdrButtonVariant.primary,
                     onPressed: () => Navigator.pop(ctx, _OnClose.tray),
-                    child: const Text('Keep running in tray'),
                   ),
               ],
             ),
@@ -204,18 +211,7 @@ class _TargetAppState extends State<TargetApp> {
     await _window.invokeMethod<void>('show').catchError((Object _) {});
     final ctx = _nav.currentContext;
     if (ctx == null || !ctx.mounted) return null;
-    return showDialog<bool>(
-      context: ctx,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(text),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          if (no != null) TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(no)),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
-        ],
-      ),
-    );
+    return showIdrConfirm(ctx, title: title, message: text, action: yes, secondary: no);
   }
 
   Future<void> _exit() => ServicesBinding.instance.exitApplication(AppExitType.required);
@@ -310,19 +306,13 @@ class _LegacyAgentRunning extends StatelessWidget {
   final ProfileHost host;
 
   Future<void> _stop(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Stop the older Target agent?'),
-        content: const Text(
-          'It stops serving this machine until this version starts it again. '
+    final ok = await showIdrConfirm(
+      context,
+      title: 'Stop the older Target agent?',
+      message: 'It stops serving this machine until this version starts it again. '
           'Active remote sessions through it are disconnected.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Stop it')),
-        ],
-      ),
+      action: 'Stop it',
+      destructive: true,
     );
     if (ok == true) await host.stopLegacyAgentAndRetry();
   }

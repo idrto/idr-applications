@@ -1,68 +1,78 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/idr_theme.dart';
+import '../buttons/idr_button.dart';
 
+/// [content] in the shared frame; [actions] (if any) sit bottom right.
+/// An action pops with `Navigator.pop(context, value)`.
 Future<T?> showIdrDialog<T>({
   required BuildContext context,
   required String title,
   required Widget content,
+  IconData? icon,
+  List<Widget> Function(BuildContext context)? actions,
   double maxWidth = 448,
-}) {
-  return showDialog<T>(
-    context: context,
-    barrierColor: const Color(0x33000000),
-    builder: (context) {
-      return Dialog(
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.all(16),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(IdrRadius.xl),
-          side: const BorderSide(color: IdrColors.zinc200),
-        ),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: maxWidth,
-            maxHeight: MediaQuery.sizeOf(context).height * 0.9,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 12, 16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(title, style: IdrText.display(size: 14)),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(
-                        Icons.close,
-                        size: 16,
-                        color: IdrColors.zinc400,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1, color: IdrColors.zinc200),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
-                  child: content,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
+}) =>
+    showDialog<T>(
+      context: context,
+      barrierColor: const Color(0x33000000),
+      builder: (ctx) => IdrFormDialog(
+        title: title,
+        icon: icon,
+        width: maxWidth,
+        body: [content],
+        actions: actions?.call(ctx) ?? const [],
+      ),
+    );
 
-/// Dialog frame: title, ×, optional line, body, divider, actions on the right.
+/// Cancel / [action] question: true when the user picked [action], false for
+/// [secondary], null for Cancel or ×. [destructive] shows the icon and the
+/// action in red.
+Future<bool?> showIdrConfirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String action,
+  IconData? icon,
+  bool destructive = false,
+  String? secondary,
+  Widget? extra,
+}) =>
+    showDialog<bool>(
+      context: context,
+      barrierColor: const Color(0x33000000),
+      builder: (ctx) => IdrFormDialog(
+        title: title,
+        icon: icon ?? (destructive ? Icons.warning_amber_rounded : Icons.help_outline),
+        destructive: destructive,
+        width: 400,
+        body: [
+          Text(message, style: IdrText.body(size: 13, color: IdrColors.zinc600, height: 1.5)),
+          ?extra,
+        ],
+        actions: [
+          IdrButton(
+            label: 'Cancel',
+            variant: IdrButtonVariant.ghost,
+            onPressed: () => Navigator.pop(ctx),
+          ),
+          if (secondary != null)
+            IdrButton(
+              label: secondary,
+              variant: IdrButtonVariant.secondary,
+              onPressed: () => Navigator.pop(ctx, false),
+            ),
+          IdrButton(
+            label: action,
+            variant: destructive ? IdrButtonVariant.destructive : IdrButtonVariant.primary,
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+
+/// The app's one dialog frame (Add / Rename profile look): white, zinc-200
+/// border, icon + title + ×, optional line, body, actions on the right.
 class IdrFormDialog extends StatelessWidget {
   const IdrFormDialog({
     super.key,
@@ -71,6 +81,8 @@ class IdrFormDialog extends StatelessWidget {
     required this.actions,
     this.subtitle,
     this.icon,
+    this.destructive = false,
+    this.width = 440,
   });
 
   final String title;
@@ -78,87 +90,71 @@ class IdrFormDialog extends StatelessWidget {
   final List<Widget> body;
   final List<Widget> actions;
 
-  /// Blue tile left of the title and subtitle; a line then separates the body.
+  /// Left of the title: accent blue, or red when [destructive].
   final IconData? icon;
+  final bool destructive;
+  final double width;
 
   @override
   Widget build(BuildContext context) => Dialog(
-    backgroundColor: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(IdrRadius.xl)),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 440),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (icon != null) ...[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(color: IdrColors.blue50, borderRadius: BorderRadius.circular(IdrRadius.lg)),
-                    child: Icon(icon, size: 20, color: IdrColors.accent),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: IdrText.display(size: 17)),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 2),
-                          Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
-                        ],
-                      ],
-                    ),
-                  ),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(IdrRadius.xl),
+          side: const BorderSide(color: IdrColors.zinc200),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: width,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 14, 12, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 20, color: destructive ? IdrColors.red600 : IdrColors.accent),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(child: Text(title, style: IdrText.display(size: 17))),
                   IconButton(
                     tooltip: 'Close',
                     visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close, size: 18, color: IdrColors.zinc500),
                   ),
-                ],
-              ),
-              const Divider(height: 32, color: IdrColors.zinc200),
-            ] else
-            Row(
-              children: [
-                Expanded(child: Text(title, style: IdrText.display(size: 17))),
-                IconButton(
-                  tooltip: 'Close',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close, size: 18, color: IdrColors.zinc500),
+                ]),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
+                      ],
+                      const SizedBox(height: 10),
+                      ...body,
+                      if (actions.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: actions,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ],
             ),
-            if (icon == null) ...[
-              if (subtitle != null) ...[
-                const SizedBox(height: 4),
-                Text(subtitle!, style: IdrText.body(size: 13, color: IdrColors.zinc500, height: 1.4)),
-              ],
-              const SizedBox(height: 14),
-            ],
-            ...body,
-            const Divider(height: 32, color: IdrColors.zinc200),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                for (final (i, a) in actions.indexed) ...[
-                  if (i > 0) const SizedBox(width: 10),
-                  a,
-                ],
-              ],
-            ),
-          ],
+          ),
         ),
-      ),
-    ),
-  );
+      );
 }
