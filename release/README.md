@@ -5,7 +5,7 @@ Every push to `main` builds the apps once (CI workflow) and packages them twice:
 | Build | Config inside the apps | Talks to | Download page |
 |---|---|---|---|
 | staging | `config/staging.json` | `billing.idr.to`, Let's Encrypt staging | **https://billing.idr.to/staging/download/** (live on every push) |
-| stable | `config/prod.json` | `idr-billing.t.2key.app` | **https://billing.idr.to/download/** (after Promote) |
+| stable | `config/prod.json` | `idr.t.2key.app` | **https://billing.idr.to/download/** (after Promote) |
 
 The code is the same; a release exe uses the one `config/*.json` next to it as its
 default flavor (`sdks/idr_session` `IdrFlavor.shippedFlavor`), and `--flavor` still
