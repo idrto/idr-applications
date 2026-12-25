@@ -1,3 +1,4 @@
+import 'package:idr_target/idr_target.dart' show IdrFlavor;
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/idr_theme.dart';
@@ -31,7 +32,9 @@ class IdrMark extends StatelessWidget {
   }
 }
 
-/// The IDR app icon (assets/icon/app_icon.png).
+/// The IDR app icon. Each flavor names its own logo in its config file
+/// ([IdrFlavor.iconAsset]); non-prod flavors (e.g. staging) ship a distinct
+/// mark so their builds are unmistakable. Adding a flavor is config-only.
 class IdrLogo extends StatelessWidget {
   const IdrLogo({super.key, this.size = 30});
 
@@ -41,7 +44,7 @@ class IdrLogo extends StatelessWidget {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(size * 0.25),
     child: Image.asset(
-      'assets/icon/app_icon.png',
+      IdrFlavor.current.iconAsset,
       width: size,
       height: size,
       // Tests and tools without the bundle still get a mark.

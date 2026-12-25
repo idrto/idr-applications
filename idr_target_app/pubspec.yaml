@@ -57,7 +57,9 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
-  # App icon from Auth_repo/download-site/favicon.svg (rendered to assets/icon/*.png).
+  # App icon: the IDR four-tile mark (teal #008e93) on a dark #0a0e14 square.
+  # app_icon.png = prod (also the launcher-icon source); app_icon_staging.png =
+  # amber, shown in-app for non-prod flavors (see IdrLogo).
   # Regenerate with: dart run flutter_launcher_icons
   flutter_launcher_icons: ^0.14.4
 
@@ -97,7 +99,9 @@ flutter:
   # %APPDATA%\com.example). Licenses: assets/fonts/OFL-*.txt.
   assets:
     - assets/fonts/
-    - assets/icon/app_icon.png
+    # Whole folder: a new flavor's app_icon_<flavor>.png is bundled with no
+    # pubspec change (IdrFlavor.iconAsset picks it).
+    - assets/icon/
   fonts:
     - family: Inter
       fonts:

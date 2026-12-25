@@ -1,7 +1,7 @@
 {
-  "controlPlane": "https://idr.t.2key.app",
+  "controlPlane": "https://billing.idr.to",
   "discovery": "https://public.idr.to/.well-known/idr-presence.json",
-  "billingPortal": "https://idr.t.2key.app",
+  "billingPortal": "https://billing.idr.to",
   "dev": false,
   "nativeSignIn": true,
   "agentConsoleLogs": true

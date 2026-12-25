@@ -17,6 +17,7 @@ class IdrFlavor {
     this.isDev = false,
     this.nativeSignIn = true,
     this.agentConsoleLogs = false,
+    this.icon,
     bool? acmeStaging,
   }) : acmeStaging = acmeStaging ?? isDev;
 
@@ -43,6 +44,14 @@ class IdrFlavor {
   /// app's, as `[agent] …` lines. Debug aid for `flutter run` / `dart run`; the agent writes
   /// its log files either way. Env: `IDR_AGENT_CONSOLE_LOGS=1|0` overrides the file for one run.
   final bool agentConsoleLogs;
+
+  /// Icon file under `assets/icon/` for this flavor's in-app logo, e.g.
+  /// `app_icon_staging.png`. Null uses the shared prod mark. A new flavor sets
+  /// its own logo from its config file alone — no code change.
+  final String? icon;
+
+  /// The bundled in-app logo asset for this flavor (see [icon]).
+  String get iconAsset => 'assets/icon/${icon ?? 'app_icon.png'}';
 
   /// [agentConsoleLogs] after the env override.
   bool get showAgentLogs {
@@ -127,6 +136,7 @@ class IdrFlavor {
         isDev: j['dev'] == true,
         nativeSignIn: j['nativeSignIn'] as bool? ?? true,
         agentConsoleLogs: j['agentConsoleLogs'] == true,
+        icon: j['icon'] as String?,
         acmeStaging: j['acmeStaging'] as bool?,
       );
 

@@ -204,12 +204,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         navTitle: enterprise ? 'IDR Enterprise' : reg?.hostLabel ?? 'This device',
         navIcon: Icons.desktop_windows_outlined,
-        navLogo: enterprise
-            ? ClipRRect(
-                borderRadius: BorderRadius.circular(IdrRadius.lg),
-                child: Image.asset('assets/icon/app_icon.png', width: 32, height: 32),
-              )
-            : null,
+        navLogo: enterprise ? const IdrLogo(size: 32) : null,
         navSubtitle: enterprise
             ? _enterpriseRole(c)
             : c.isAdminMachine

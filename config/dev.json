@@ -4,5 +4,6 @@
   "billingPortal": "http://localhost:5173",
   "dev": true,
   "nativeSignIn": false,
-  "agentConsoleLogs": true
+  "agentConsoleLogs": true,
+  "icon": "app_icon_staging.png"
 }
